@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { apiFetch, useAuth } from '../auth'
 import DocumentPreview from './DocumentPreview'
@@ -66,22 +66,26 @@ export default function SuperAdminDashboard({ isAdmin = false }) {
   const [searchTerm, setSearchTerm] = useState('')
   const [statusFilter, setStatusFilter] = useState('All')
   const [loadError, setLoadError] = useState('')
+  const [isRefreshing, setIsRefreshing] = useState(false)
+
+  const loadApplications = useCallback(async () => {
+    setIsRefreshing(true)
+    try {
+      const response = await apiFetch('/api/applications')
+      if (!response.ok) throw new Error(`Unable to load applications (${response.status}).`)
+      const fetchedApplications = await response.json()
+      setApplications(Array.isArray(fetchedApplications) ? fetchedApplications : [])
+      setLoadError('')
+    } catch (error) {
+      setLoadError(error.message || 'Unable to load applications.')
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [])
 
   useEffect(() => {
-    apiFetch('/api/applications')
-      .then((response) => {
-        if (!response.ok) throw new Error(`Unable to load applications (${response.status}).`)
-        return response.json()
-      })
-      .then((fetchedApplications) => {
-        setApplications(Array.isArray(fetchedApplications) ? fetchedApplications : [])
-        setLoadError('')
-      })
-      .catch((error) => {
-        setApplications([])
-        setLoadError(error.message || 'Unable to load applications.')
-      })
-  }, [])
+    void loadApplications()
+  }, [loadApplications])
 
   async function toggleApplicationDetails(applicationId) {
     if (selectedApplicationId === applicationId) {
@@ -305,14 +309,22 @@ export default function SuperAdminDashboard({ isAdmin = false }) {
 
           {!isReportsPage && <section className="quick-actions admin-review-panel" id="admin-queue">
             <div className="admin-section-heading">
-              <h3>{isAppointmentsPage ? 'Scheduled applicants' : isReportsPage ? 'Applicants' : 'Verification Queue'}</h3>
+              <div className="admin-section-title">
+                <h3>{isAppointmentsPage ? 'Scheduled applicants' : isReportsPage ? 'Applicants' : 'Verification Queue'}</h3>
+                <button className="admin-refresh-button" type="button" onClick={() => void loadApplications()} disabled={isRefreshing} aria-label="Refresh applicants" title="Refresh applicants">
+                  <svg className={isRefreshing ? 'is-spinning' : ''} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />
+                  </svg>
+                </button>
+              </div>
               <input className="admin-applicant-search" type="search" value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search names, email, or phone" aria-label="Search applicants" />
               {!isAppointmentsPage && <select className="admin-status-filter" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} aria-label="Filter applicants by status">
                 {['All', 'Under Review', 'Verified', 'Complete', 'Rejected'].map((status) => <option key={status} value={status}>{status}</option>)}
               </select>}
             </div>
 
-            {visibleApplications.length === 0 && <p className="admin-empty-state">{loadError || (searchTerm ? 'No applicants match your search.' : 'No submitted applicants yet.')}</p>}
+            {loadError && <p className="admin-empty-state" role="alert">{loadError}</p>}
+            {visibleApplications.length === 0 && <p className="admin-empty-state">{searchTerm ? 'No applicants match your search.' : 'No submitted applicants yet.'}</p>}
 
             {visibleApplications.map((application) => {
               const appointmentDate = getAppointmentDate(application)

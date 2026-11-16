@@ -89,7 +89,7 @@ function getSectionFields(fields, person, section) {
 
 function getFieldOptions(key) {
   const suffix = key.replace(/^(groom|bride)/, '')
-  if (suffix === 'Suffix') return ['Jr.', 'Sr.', 'III']
+  if (suffix === 'Suffix') return ['Jr.', 'Sr.', 'II', 'III']
   if (suffix === 'Gender') return ['Male', 'Female']
   if (suffix === 'CivilStatus') return ['Single', 'Divorced', 'Widowed', 'Separated']
   if (suffix === 'PreviouslyMarried') return ['Yes', 'No']

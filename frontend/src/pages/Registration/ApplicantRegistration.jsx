@@ -67,16 +67,16 @@ const documentFields = {
   groom: [
     { key: 'birthCertificateGroom', label: 'PSA Birth Certificate (Groom) *' },
     { key: 'certificateOfNoMarriageGroom', label: 'CENOMAR (Groom) *' },
-    { key: 'validIdGroom', label: 'Valid ID (Groom) *' },
+    { key: 'validIdGroom', label: 'Government Valid ID (Groom) *' },
     { key: 'barangayClearanceGroom', label: 'Barangay Clearance / Residency (Groom) *' },
-    { key: 'additionalRequirementGroom', label: 'Additional Requirement / Affidavit (Groom)' },
+    { key: 'additionalRequirementGroom', label: 'CEDULA (Groom)' },
   ],
   bride: [
     { key: 'birthCertificateBride', label: 'PSA Birth Certificate (Bride) *' },
     { key: 'certificateOfNoMarriageBride', label: 'CENOMAR (Bride) *' },
-    { key: 'validIdBride', label: 'Valid ID (Bride) *' },
+    { key: 'validIdBride', label: 'Government Valid ID (Bride) *' },
     { key: 'barangayClearanceBride', label: 'Barangay Clearance / Residency (Bride) *' },
-    { key: 'additionalRequirementBride', label: 'Additional Requirement / Affidavit (Bride)' },
+    { key: 'additionalRequirementBride', label: 'CEDULA (Bride)' },
   ],
 }
 
@@ -1440,6 +1440,7 @@ export default function ApplicantRegistration() {
                   <option value="">None</option>
                   <option value="Jr.">Jr.</option>
                   <option value="Sr.">Sr.</option>
+                  <option value="II">II</option>
                   <option value="III">III</option>
                 </select>
               </div>
@@ -2056,7 +2057,6 @@ export default function ApplicantRegistration() {
             ) : step === 4 ? (
               <>
                 <h3>Payment</h3>
-                <p className="section-subtitle">Select your preferred payment method.</p>
                 {renderPaymentForm()}
               </>
             ) : step === 5 ? (

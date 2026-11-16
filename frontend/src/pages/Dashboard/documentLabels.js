@@ -1,14 +1,14 @@
 const documentLabels = {
   birthCertificateGroom: 'PSA Birth Certificate (Groom)',
   certificateOfNoMarriageGroom: 'CENOMAR (Groom)',
-  validIdGroom: 'Valid ID (Groom)',
+  validIdGroom: 'Government Valid ID (Groom)',
   barangayClearanceGroom: 'Barangay Clearance / Residency (Groom)',
-  additionalRequirementGroom: 'Additional Requirement / Affidavit (Groom)',
+  additionalRequirementGroom: 'CEDULA (Groom)',
   birthCertificateBride: 'PSA Birth Certificate (Bride)',
   certificateOfNoMarriageBride: 'CENOMAR (Bride)',
-  validIdBride: 'Valid ID (Bride)',
+  validIdBride: 'Government Valid ID (Bride)',
   barangayClearanceBride: 'Barangay Clearance / Residency (Bride)',
-  additionalRequirementBride: 'Additional Requirement / Affidavit (Bride)',
+  additionalRequirementBride: 'CEDULA (Bride)',
 }
 
 export function getDocumentLabel(key) {

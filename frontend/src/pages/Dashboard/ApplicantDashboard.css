@@ -1511,6 +1511,59 @@
   font-size: 18px;
 }
 
+.admin-section-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.admin-refresh-button {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(125, 136, 168, 0.3);
+  border-radius: 50%;
+  background: #fff;
+  color: #53618f;
+  cursor: pointer;
+}
+
+.admin-refresh-button:hover:not(:disabled) {
+  border-color: #7f8dbd;
+  background: #f2f5ff;
+}
+
+.admin-refresh-button:disabled {
+  cursor: wait;
+}
+
+.admin-refresh-button svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.admin-refresh-button svg.is-spinning {
+  animation: admin-refresh-spin 0.8s linear infinite;
+}
+
+@keyframes admin-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-refresh-button svg.is-spinning {
+    animation-duration: 2s;
+  }
+}
+
 .admin-status-filter {
   min-height: 38px;
   padding: 7px 10px;
