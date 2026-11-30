@@ -24,6 +24,46 @@ function formatEmailDate(value) {
   }).format(date);
 }
 
+function formatEmailTime(value) {
+  const timeMatch = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || ''));
+  if (!timeMatch) return String(value || '');
+  const hour = Number(timeMatch[1]);
+  return `${hour % 12 || 12}:${timeMatch[2]} ${hour >= 12 ? 'PM' : 'AM'}`;
+}
+
+function getAppointmentOfficeLocation(application) {
+  const location = String(application.appointmentLocation || 'Villaverde').trim();
+  return /^Municipal Civil Registrar'?s Office\b/i.test(location)
+    ? location
+    : `Municipal Civil Registrar's Office, ${location}`;
+}
+
+function getFirstAppointment(application) {
+  const applicationData = application.applicationData && typeof application.applicationData === 'object'
+    ? application.applicationData
+    : {};
+  const hasAssignedAppointment = application.appointmentDate
+    && application.appointmentDate !== 'To be assigned by office';
+
+  return hasAssignedAppointment
+    ? { date: application.appointmentDate, time: application.appointmentTime }
+    : {
+      date: application.preferredAppointmentDate || applicationData.preferredAppointmentDate,
+      time: application.preferredAppointmentTime
+        || applicationData.preferredAppointmentTime
+        || application.appointmentTime,
+    };
+}
+
+function addAppointmentDetails(details, application, date, time) {
+  const addDetail = (label, value) => {
+    if (value) details.push(`${label}: ${value}`);
+  };
+  addDetail('Appointment date', formatEmailDate(date));
+  addDetail('Appointment time', formatEmailTime(time));
+  if (date || time) addDetail('Office location', getAppointmentOfficeLocation(application));
+}
+
 function getEmailDetails(application, event) {
   const eventName = String(event || '');
   const details = [];
@@ -38,16 +78,33 @@ function getEmailDetails(application, event) {
     addDetail('Date received', formatEmailDate(application.createdAt));
     addDetail('Submitted via', 'Online portal');
     addDetail('Current status', application.status || 'For Review');
+    const appointment = getFirstAppointment(application);
+    addAppointmentDetails(details, application, appointment.date, appointment.time);
   } else if (eventName === 'applicationStatus') {
     addDetail('Applicant 1', application.groomFullName);
     addDetail('Applicant 2', application.brideFullName);
     addDetail('Date of application', formatEmailDate(application.createdAt));
     addDetail('Current status', application.status);
+    const appointment = getFirstAppointment(application);
+    addAppointmentDetails(details, application, appointment.date, appointment.time);
   } else if (eventName === 'licenseRelease') {
     addDetail('Applicant 1', application.groomFullName);
     addDetail('Applicant 2', application.brideFullName);
     addDetail('Date of application', formatEmailDate(application.createdAt));
     addDetail('Release date', formatEmailDate(application.licenseReleaseDate));
+    addDetail('Office location', getAppointmentOfficeLocation(application));
+  } else if (['firstCounselingScheduled', 'firstCounselingReminder'].includes(eventName)) {
+    addAppointmentDetails(
+      details,
+      application,
+      application.firstCounselingDate || application.secondAppointmentDate,
+      application.firstCounselingTime || application.secondAppointmentTime,
+    );
+  } else if (eventName === 'secondAppointment') {
+    addAppointmentDetails(details, application, application.secondAppointmentDate, application.secondAppointmentTime);
+  } else if (eventName === 'firstAppointmentApproved') {
+    addDetail('Counseling date', formatEmailDate(application.firstCounselingDate || application.secondAppointmentDate));
+    addDetail('Office location', getAppointmentOfficeLocation(application));
   } else if (eventName.startsWith('redo-')) {
     const documentKey = eventName.slice('redo-'.length);
     const documentName = documentKey.replace(/([A-Z])/g, ' $1').replace(/^./, (letter) => letter.toUpperCase());

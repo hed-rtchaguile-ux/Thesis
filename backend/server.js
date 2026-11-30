@@ -8,6 +8,21 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { buildPrintFormDocument } = require('./printForm');
+const { getPdfDataFromDataUrl } = require('./documentFormats');
+const { getAllowedCivilStatuses } = require('./civilStatus');
+const {
+  APPOINTMENT_CAPACITY_PER_SLOT,
+  APPOINTMENT_TIME_OPTIONS,
+  MINIMUM_APPOINTMENT_NOTICE_DAYS,
+  addDateDays,
+  formatAppointmentReference,
+  getAppointmentDateAvailability,
+  getAppointmentSlotAvailability,
+  getAppointmentSlotKey,
+  getMinimumAppointmentDateKey,
+  getMonthDateKeys,
+  isValidDateKey,
+} = require('./appointmentPolicy');
 
 const { sendApplicantNotification } = require('./applicantNotifications');
 
@@ -31,15 +46,6 @@ const AUTH_TOKEN_LIFETIME_SECONDS = 8 * 60 * 60;
 const APPLICATION_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 const FIXED_PAYMENT_METHOD = 'Over the counter (Cash)';
 const FIXED_PAYMENT_AMOUNT = '₱ 250.00';
-const APPOINTMENT_TIME_OPTIONS = [
-  { value: '09:00', label: '9:00 AM' },
-  { value: '10:00', label: '10:00 AM' },
-  { value: '11:00', label: '11:00 AM' },
-  { value: '13:00', label: '1:00 PM' },
-  { value: '14:00', label: '2:00 PM' },
-  { value: '15:00', label: '3:00 PM' },
-  { value: '16:00', label: '4:00 PM' },
-];
 const scrypt = promisify(crypto.scrypt);
 const passwordResetRequestWindows = new Map();
 const registrationRequestWindows = new Map();
@@ -48,6 +54,7 @@ let applicationIndexesReady = false;
 
 const applicationSchema = new mongoose.Schema({
   applicantEmail: { type: String, required: true, index: true },
+  clientSubmissionId: { type: String, sparse: true },
   groomFullName: String,
   groomDob: String,
   groomGender: String,
@@ -63,6 +70,7 @@ const applicationSchema = new mongoose.Schema({
   preferredAppointmentDate: String,
   preferredAppointmentTime: String,
   appointmentSlotKey: String,
+  appointmentReference: String,
   appointmentDate: String,
   appointmentTime: String,
   appointmentLocation: String,
@@ -91,14 +99,37 @@ const applicationSchema = new mongoose.Schema({
 }, { timestamps: true });
 applicationSchema.index(
   { appointmentSlotKey: 1 },
-  { unique: true, sparse: true, name: 'unique_appointment_slot' },
+  { unique: true, sparse: true, name: 'unique_appointment_booking_lane' },
+);
+applicationSchema.index(
+  { appointmentReference: 1 },
+  { unique: true, sparse: true, name: 'unique_appointment_reference' },
+);
+applicationSchema.index(
+  { applicantEmail: 1, clientSubmissionId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { clientSubmissionId: { $type: 'string' } },
+    name: 'unique_client_submission',
+  },
 );
 
 const Application = mongoose.model('Application', applicationSchema, 'applications');
+const appointmentCounterSchema = new mongoose.Schema({
+  _id: String,
+  sequence: { type: Number, default: 0 },
+}, { versionKey: false });
+const AppointmentCounter = mongoose.model('AppointmentCounter', appointmentCounterSchema, 'appointmentcounters');
+const officeHolidaySchema = new mongoose.Schema({
+  date: { type: String, required: true, unique: true },
+  name: { type: String, required: true, trim: true, maxlength: 120 },
+}, { timestamps: true });
+const OfficeHoliday = mongoose.model('OfficeHoliday', officeHolidaySchema, 'officeholidays');
 const accountSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true },
   email: { type: String, required: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true },
+  clientRegistrationId: String,
   passwordResetTokenHash: String,
   passwordResetExpiresAt: Date,
   passwordResetCodeHash: String,
@@ -109,6 +140,14 @@ const accountSchema = new mongoose.Schema({
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 accountSchema.index({ email: 1 }, { unique: true });
+accountSchema.index(
+  { clientRegistrationId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { clientRegistrationId: { $type: 'string' } },
+    name: 'unique_client_registration',
+  },
+);
 
 const ApplicantAccount = mongoose.model('ApplicantAccount', accountSchema, 'applicant_accounts');
 const AdminAccount = mongoose.model('AdminAccount', accountSchema, 'admin_accounts');
@@ -162,6 +201,97 @@ app.use((req, res, next) => {
     next();
   });
 });
+
+async function migrateAppointmentSlotIndex() {
+  const collection = mongoose.connection.db.collection('applications');
+  const indexes = await collection.indexes();
+  for (const index of indexes) {
+    if (index.name !== 'unique_appointment_booking_lane'
+      && index.name !== '_id_'
+      && index.unique
+      && index.key?.appointmentSlotKey) {
+      await collection.dropIndex(index.name);
+    }
+  }
+
+  const applications = await Application.find({
+    appointmentSlotKey: { $type: 'string' },
+  }).select('_id appointmentSlotKey createdAt').sort({ createdAt: 1, _id: 1 }).lean();
+  const usedLanes = new Map();
+  const legacyApplications = [];
+  for (const application of applications) {
+    const parts = application.appointmentSlotKey.split('|');
+    if (!isValidDateKey(parts[0]) || !/^\d{2}:\d{2}$/.test(parts[1] || '')) continue;
+    const slotKey = `${parts[0]}|${parts[1]}`;
+    if (parts.length === 3 && /^\d{2}$/.test(parts[2])) {
+      if (!usedLanes.has(slotKey)) usedLanes.set(slotKey, new Set());
+      usedLanes.get(slotKey).add(Number(parts[2]));
+    } else if (parts.length === 2) legacyApplications.push({ ...application, slotKey });
+  }
+  for (const application of legacyApplications) {
+    const occupiedLanes = usedLanes.get(application.slotKey) || new Set();
+    const lane = Array.from({ length: APPOINTMENT_CAPACITY_PER_SLOT }, (_, index) => index + 1)
+      .find((candidate) => !occupiedLanes.has(candidate));
+    if (!lane) throw new Error(`More than ${APPOINTMENT_CAPACITY_PER_SLOT} legacy bookings exist for ${application.slotKey}.`);
+    occupiedLanes.add(lane);
+    usedLanes.set(application.slotKey, occupiedLanes);
+    const [date, time] = application.slotKey.split('|');
+    await Application.updateOne(
+      { _id: application._id, appointmentSlotKey: application.appointmentSlotKey },
+      { $set: { appointmentSlotKey: getAppointmentSlotKey(date, time, lane) } },
+    );
+  }
+}
+
+async function allocateAppointmentReference(dateKey) {
+  const counter = await AppointmentCounter.findOneAndUpdate(
+    { _id: dateKey },
+    { $inc: { sequence: 1 } },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  ).lean();
+  return formatAppointmentReference(dateKey, counter.sequence);
+}
+
+async function initializeAppointmentReferences() {
+  const existingReferences = await Application.find({
+    appointmentReference: /^\d{6}-\d+$/,
+  }).select('appointmentReference preferredAppointmentDate appointmentDate applicationData').lean();
+  const highestSequences = new Map();
+  for (const application of existingReferences) {
+    const [datePart, sequencePart] = application.appointmentReference.split('-');
+    const referenceDate = /^(\d{2})(\d{2})(\d{2})$/.exec(datePart);
+    const dateKey = referenceDate
+      ? `20${referenceDate[3]}-${referenceDate[1]}-${referenceDate[2]}`
+      : '';
+    const sequence = Number(sequencePart);
+    if (!dateKey || !Number.isInteger(sequence)) continue;
+    highestSequences.set(dateKey, Math.max(highestSequences.get(dateKey) || 0, sequence));
+  }
+  for (const [dateKey, sequence] of highestSequences) {
+    await AppointmentCounter.updateOne(
+      { _id: dateKey },
+      { $max: { sequence } },
+      { upsert: true },
+    );
+  }
+
+  const applicationsWithoutReferences = await Application.find({
+    appointmentReference: { $exists: false },
+  }).select('_id preferredAppointmentDate appointmentDate applicationData').sort({ createdAt: 1, _id: 1 }).lean();
+  for (const application of applicationsWithoutReferences) {
+    const dateKey = toAppointmentDateKey(
+      application.appointmentDate && application.appointmentDate !== 'To be assigned by office'
+        ? application.appointmentDate
+        : application.preferredAppointmentDate || application.applicationData?.preferredAppointmentDate,
+    );
+    if (!dateKey) continue;
+    const appointmentReference = await allocateAppointmentReference(dateKey);
+    await Application.updateOne(
+      { _id: application._id, appointmentReference: { $exists: false } },
+      { $set: { appointmentReference } },
+    );
+  }
+}
 
 async function connectToDatabase() {
   if (!DATABASE_CONNECTION_STRING) {
@@ -237,7 +367,16 @@ async function connectToDatabase() {
       } catch (collectionError) {
         console.error('MongoDB collection setup error:', collectionError);
       }
+      await migrateAppointmentSlotIndex();
       await Application.createIndexes();
+      await initializeAppointmentReferences();
+      await Promise.all([
+        ApplicantAccount.createIndexes(),
+        AdminAccount.createIndexes(),
+        SuperAdminAccount.createIndexes(),
+        AppointmentCounter.createIndexes(),
+        OfficeHoliday.createIndexes(),
+      ]);
       applicationIndexesReady = true;
     }).catch((error) => {
       databaseConnectionPromise = undefined;
@@ -398,6 +537,8 @@ app.post('/api/admin/database-restore', requireRoles(['admin', 'superadmin']), a
       const documents = sourceDocuments;
       const seenIds = new Set();
       const seenAppointmentSlots = new Set();
+      const appointmentCounts = new Map();
+      const seenAppointmentReferences = new Set();
       for (const document of documents) {
         if (!document || typeof document !== 'object' || Array.isArray(document) || document._id == null) {
           return res.status(400).json({ message: `The backup contains an invalid document in ${name}.` });
@@ -413,6 +554,19 @@ app.post('/api/admin/database-restore', requireRoles(['admin', 'superadmin']), a
             return res.status(400).json({ message: 'The backup contains duplicate appointment slots.' });
           }
           seenAppointmentSlots.add(document.appointmentSlotKey);
+          const [date, time] = String(document.appointmentSlotKey).split('|');
+          const slotKey = `${date}|${time}`;
+          const count = (appointmentCounts.get(slotKey) || 0) + 1;
+          if (count > APPOINTMENT_CAPACITY_PER_SLOT) {
+            return res.status(400).json({ message: 'The backup contains more bookings than an appointment slot allows.' });
+          }
+          appointmentCounts.set(slotKey, count);
+        }
+        if (name === 'applications' && document.appointmentReference) {
+          if (seenAppointmentReferences.has(document.appointmentReference)) {
+            return res.status(400).json({ message: 'The backup contains duplicate appointment reference numbers.' });
+          }
+          seenAppointmentReferences.add(document.appointmentReference);
         }
 
         const expectedRole = allowedAccountRoles[name];
@@ -491,6 +645,10 @@ app.post('/api/admin/database-restore', requireRoles(['admin', 'superadmin']), a
     } finally {
       await session.endSession();
     }
+
+    await migrateAppointmentSlotIndex();
+    await Application.createIndexes();
+    await initializeAppointmentReferences();
 
     res.set('Cache-Control', 'no-store');
     res.json({
@@ -591,6 +749,40 @@ function getManilaDateKey(date = new Date()) {
   }).formatToParts(date);
   const dateParts = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
   return `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+}
+
+function getApplicantAgeFromForm(applicationData, person) {
+  let day = Number(applicationData[`${person}DobDay`] || 0);
+  let month = Number(applicationData[`${person}DobMonth`] || 0);
+  let year = Number(applicationData[`${person}DobYear`] || 0);
+
+  if (!day || !month || !year) {
+    const dateOfBirth = String(applicationData[`${person}Dob`] || '').trim();
+    const monthDayYear = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(dateOfBirth);
+    const yearMonthDay = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOfBirth);
+    if (monthDayYear) {
+      month = Number(monthDayYear[1]);
+      day = Number(monthDayYear[2]);
+      year = Number(monthDayYear[3]);
+    } else if (yearMonthDay) {
+      year = Number(yearMonthDay[1]);
+      month = Number(yearMonthDay[2]);
+      day = Number(yearMonthDay[3]);
+    }
+  }
+
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)
+    || year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const birthDate = new Date(Date.UTC(year, month - 1, day));
+  if (birthDate.getUTCFullYear() !== year
+    || birthDate.getUTCMonth() !== month - 1
+    || birthDate.getUTCDate() !== day) return null;
+
+  const [todayYear, todayMonth, todayDay] = getManilaDateKey().split('-').map(Number);
+  let age = todayYear - year;
+  if (todayMonth < month || (todayMonth === month && todayDay < day)) age -= 1;
+  return age >= 0 ? age : null;
 }
 
 function getManilaDateTimeKey(date = new Date()) {
@@ -846,6 +1038,7 @@ app.post('/api/auth/register', async (req, res) => {
     const name = String(req.body.name || '').trim();
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
+    const clientRegistrationId = String(req.body.clientRegistrationId || '').trim();
     if (name.length < 2 || name.length > 100) {
       return res.status(400).json({ message: 'Enter a name between 2 and 100 characters.' });
     }
@@ -855,10 +1048,30 @@ app.post('/api/auth/register', async (req, res) => {
     if (password.length < 8 || password.length > 128) {
       return res.status(400).json({ message: 'Password must be between 8 and 128 characters.' });
     }
+    if (clientRegistrationId
+      && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientRegistrationId)) {
+      return res.status(400).json({ message: 'The registration identifier is invalid.' });
+    }
     if (!APP_AUTH_TOKEN_SECRET) {
       return res.status(503).json({ message: 'Account registration is not configured.' });
     }
     if (isDatabaseUnavailable(res, 'Account registration')) return;
+
+    if (clientRegistrationId) {
+      const previousAttempt = await ApplicantAccount.findOne({ clientRegistrationId, email }).lean();
+      if (previousAttempt && await verifyPassword(password, previousAttempt.passwordHash)) {
+        res.set('Cache-Control', 'no-store');
+        return res.status(200).json({
+          token: createAccessToken(previousAttempt),
+          user: {
+            id: previousAttempt._id.toString(),
+            name: previousAttempt.name,
+            email: previousAttempt.email,
+            role: 'applicant',
+          },
+        });
+      }
+    }
 
     const ipAddress = req.ip || req.socket.remoteAddress || 'unknown';
     if (isRateLimited(registrationRequestWindows, `ip:${ipAddress}`, 5, 15 * 60 * 1000)
@@ -879,6 +1092,7 @@ app.post('/api/auth/register', async (req, res) => {
       name,
       email,
       passwordHash: await hashPassword(password),
+      ...(clientRegistrationId ? { clientRegistrationId } : {}),
       role: 'applicant',
       isActive: true,
     });
@@ -1222,12 +1436,7 @@ app.get('/', (req, res) => {
 });
 
 function isValidAppointmentDate(value) {
-  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(value)
-    ? new Date(`${value}T00:00:00Z`)
-    : null;
-  return Boolean(parsedDate
-    && !Number.isNaN(parsedDate.getTime())
-    && parsedDate.toISOString().slice(0, 10) === value);
+  return isValidDateKey(value);
 }
 
 function isValidMarriageDissolutionDate(form, person) {
@@ -1244,16 +1453,13 @@ function isValidMarriageDissolutionDate(form, person) {
   return dateKey === inputDateKey && dateKey <= getManilaDateKey();
 }
 
-function getAppointmentSlotKey(date, time) {
-  return `${date}|${time}`;
-}
-
-async function getOccupiedAppointmentTimes(date, excludeApplicationId) {
+async function getOccupiedAppointmentCounts(startDate, endDate, excludeApplicationId) {
+  const dateRange = { $gte: startDate, $lt: endDate };
   const filter = {
     $or: [
-      { preferredAppointmentDate: date },
-      { 'applicationData.preferredAppointmentDate': date },
-      { appointmentDate: date },
+      { preferredAppointmentDate: dateRange },
+      { 'applicationData.preferredAppointmentDate': dateRange },
+      { appointmentDate: dateRange },
     ],
   };
   if (excludeApplicationId) filter._id = { $ne: excludeApplicationId };
@@ -1261,20 +1467,50 @@ async function getOccupiedAppointmentTimes(date, excludeApplicationId) {
   const applications = await Application.find(filter)
     .select('_id preferredAppointmentDate preferredAppointmentTime appointmentDate appointmentTime applicationData')
     .lean();
-  const occupiedTimes = new Set();
-  const availableTimeValues = new Set(APPOINTMENT_TIME_OPTIONS.map(({ value }) => value));
+  const validTimes = new Set(APPOINTMENT_TIME_OPTIONS.map(({ value }) => value));
+  const bookingsBySlot = new Map();
 
   applications.forEach((application) => {
     const applicationData = application.applicationData || {};
-    const preferredDate = application.preferredAppointmentDate || applicationData.preferredAppointmentDate;
-    const preferredTime = application.preferredAppointmentTime || applicationData.preferredAppointmentTime;
-    if (preferredDate === date && availableTimeValues.has(preferredTime)) occupiedTimes.add(preferredTime);
-    if (application.appointmentDate === date && availableTimeValues.has(application.appointmentTime)) {
-      occupiedTimes.add(application.appointmentTime);
-    }
+    const hasAssignedAppointment = application.appointmentDate
+      && application.appointmentDate !== 'To be assigned by office';
+    const records = hasAssignedAppointment
+      ? [[application.appointmentDate, application.appointmentTime]]
+      : [[
+        application.preferredAppointmentDate || applicationData.preferredAppointmentDate,
+        application.preferredAppointmentTime || applicationData.preferredAppointmentTime,
+      ]];
+    records.forEach(([dateValue, time]) => {
+      const date = toAppointmentDateKey(dateValue);
+      if (!date || date < startDate || date >= endDate || !validTimes.has(time)) return;
+      const slotKey = `${date}|${time}`;
+      if (!bookingsBySlot.has(slotKey)) bookingsBySlot.set(slotKey, new Set());
+      bookingsBySlot.get(slotKey).add(String(application._id));
+    });
   });
 
-  return occupiedTimes;
+  return new Map([...bookingsBySlot.entries()].map(([slot, applicationIds]) => [slot, applicationIds.size]));
+}
+
+function getAppointmentDateBlockMessage(dateAvailability) {
+  if (dateAvailability.reason === 'minimum-notice') {
+    return `Appointments must be booked at least ${MINIMUM_APPOINTMENT_NOTICE_DAYS} days in advance.`;
+  }
+  if (dateAvailability.reason === 'weekend') return 'Appointments are unavailable on weekends.';
+  if (dateAvailability.reason === 'holiday') {
+    return `Appointments are unavailable on ${dateAvailability.holidayName || 'this holiday'}.`;
+  }
+  return 'Choose a valid appointment date.';
+}
+
+function createAppointmentSlots(date, bookingCounts, dateAvailability) {
+  return APPOINTMENT_TIME_OPTIONS.map((slot) => ({
+    ...slot,
+    ...getAppointmentSlotAvailability(
+      bookingCounts.get(`${date}|${slot.value}`) || 0,
+      dateAvailability.available,
+    ),
+  }));
 }
 
 app.get('/api/appointment-slots', requireRoles(['applicant']), async (req, res) => {
@@ -1298,14 +1534,21 @@ app.get('/api/appointment-slots', requireRoles(['applicant']), async (req, res) 
       if (!ownApplication) return res.status(404).json({ message: 'Application not found.' });
     }
 
-    const occupiedTimes = await getOccupiedAppointmentTimes(date, excludeApplicationId || undefined);
+    const holidays = await OfficeHoliday.find({ date }).select('date name').lean();
+    const dateAvailability = getAppointmentDateAvailability(date, {
+      todayKey: getManilaDateKey(),
+      holidays,
+    });
+    const bookingCounts = await getOccupiedAppointmentCounts(
+      date,
+      addDateDays(date, 1),
+      excludeApplicationId || undefined,
+    );
     res.set('Cache-Control', 'no-store');
     res.json({
       date,
-      slots: APPOINTMENT_TIME_OPTIONS.map((slot) => ({
-        ...slot,
-        available: !occupiedTimes.has(slot.value),
-      })),
+      dateAvailability,
+      slots: createAppointmentSlots(date, bookingCounts, dateAvailability),
     });
   } catch (error) {
     console.error('Unable to load appointment availability:', error.message);
@@ -1313,14 +1556,181 @@ app.get('/api/appointment-slots', requireRoles(['applicant']), async (req, res) 
   }
 });
 
+app.get('/api/appointment-calendar', requireRoles(['applicant', 'admin', 'superadmin']), async (req, res) => {
+  try {
+    const month = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const dates = getMonthDateKeys(month);
+    if (dates.length === 0) return res.status(400).json({ message: 'Choose a valid calendar month.' });
+
+    const startDate = dates[0];
+    const endDate = new Date(`${month}-01T00:00:00Z`);
+    endDate.setUTCMonth(endDate.getUTCMonth() + 1);
+    const endDateKey = endDate.toISOString().slice(0, 10);
+    const [holidays, bookingCounts] = await Promise.all([
+      OfficeHoliday.find({ date: { $gte: startDate, $lt: endDateKey } }).select('date name').lean(),
+      getOccupiedAppointmentCounts(startDate, endDateKey),
+    ]);
+    const todayKey = getManilaDateKey();
+    const days = dates.map((date) => {
+      const dateAvailability = getAppointmentDateAvailability(date, { todayKey, holidays });
+      const slots = createAppointmentSlots(date, bookingCounts, dateAvailability);
+      const full = slots.every((slot) => slot.remaining === 0);
+      return {
+        date,
+        ...dateAvailability,
+        available: dateAvailability.available && !full,
+        disabledReason: dateAvailability.reason || (full ? 'fully-booked' : ''),
+        slots,
+      };
+    });
+
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      month,
+      minimumDate: getMinimumAppointmentDateKey(todayKey),
+      capacityPerSlot: APPOINTMENT_CAPACITY_PER_SLOT,
+      days,
+      holidays,
+    });
+  } catch (error) {
+    console.error('Unable to load appointment calendar:', error.message);
+    res.status(500).json({ message: 'Unable to load appointment calendar.' });
+  }
+});
+
+app.get('/api/office-holidays', requireRoles(['admin', 'superadmin']), async (req, res) => {
+  const year = String(req.query.year || '').trim();
+  if (!/^\d{4}$/.test(year)) return res.status(400).json({ message: 'Choose a valid holiday year.' });
+  try {
+    const holidays = await OfficeHoliday.find({
+      date: { $gte: `${year}-01-01`, $lt: `${Number(year) + 1}-01-01` },
+    }).sort({ date: 1 }).lean();
+    res.set('Cache-Control', 'no-store');
+    res.json(holidays);
+  } catch (error) {
+    console.error('Unable to load office holidays:', error.message);
+    res.status(500).json({ message: 'Unable to load office holidays.' });
+  }
+});
+
+app.post('/api/office-holidays', requireRoles(['admin', 'superadmin']), async (req, res) => {
+  const date = String(req.body.date || '').trim();
+  const name = String(req.body.name || '').trim();
+  if (!isValidAppointmentDate(date) || !name || name.length > 120) {
+    return res.status(400).json({ message: 'Enter a valid holiday date and name (120 characters or fewer).' });
+  }
+  try {
+    const holiday = await OfficeHoliday.create({ date, name });
+    res.status(201).json(holiday);
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: 'A holiday is already listed for that date.' });
+    console.error('Unable to save office holiday:', error.message);
+    res.status(500).json({ message: 'Unable to save the office holiday.' });
+  }
+});
+
+app.delete('/api/office-holidays/:id', requireRoles(['admin', 'superadmin']), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: 'The holiday identifier is invalid.' });
+  try {
+    const holiday = await OfficeHoliday.findByIdAndDelete(req.params.id).lean();
+    if (!holiday) return res.status(404).json({ message: 'Office holiday not found.' });
+    res.json({ message: 'Office holiday removed.' });
+  } catch (error) {
+    console.error('Unable to remove office holiday:', error.message);
+    res.status(500).json({ message: 'Unable to remove the office holiday.' });
+  }
+});
+
 app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
   let claimedApplicationId;
   try {
+    const clientSubmissionId = String(req.body.clientSubmissionId || '').trim();
+    if (clientSubmissionId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientSubmissionId)) {
+      return res.status(400).json({ message: 'The application submission identifier is invalid.' });
+    }
+    if (clientSubmissionId) {
+      const existingSubmission = await Application.findOne({
+        applicantEmail: req.user.email,
+        clientSubmissionId,
+      }).lean();
+      if (existingSubmission) return res.json(existingSubmission);
+    }
+
     const submittedApplicationData = req.body.applicationData && typeof req.body.applicationData === 'object'
       && !Array.isArray(req.body.applicationData)
       ? req.body.applicationData
       : req.body;
+    if (req.body.documents !== undefined
+      && (!req.body.documents || typeof req.body.documents !== 'object' || Array.isArray(req.body.documents))) {
+      return res.status(400).json({ message: 'Application documents must be uploaded as PDF files only.' });
+    }
+    if (!req.body.documents?.couplePhotoBanns) {
+      return res.status(400).json({ message: 'Upload a PDF containing the couple photo for the Marriage Banns.' });
+    }
+    let totalDocumentBytes = 0;
+    for (const document of Object.values(req.body.documents || {})) {
+      const documentData = getPdfDataFromDataUrl(document);
+      if (!documentData) {
+        return res.status(400).json({ message: 'Application documents must be valid PDF files only.' });
+      }
+      if (documentData.length > MAX_APPLICATION_DOCUMENT_BYTES) {
+        return res.status(413).json({ message: 'Each application document must be 20 MB or smaller.' });
+      }
+      totalDocumentBytes += documentData.length;
+      if (totalDocumentBytes > 50 * 1024 * 1024) {
+        return res.status(413).json({ message: 'Application documents together must be 50 MB or smaller.' });
+      }
+    }
     for (const person of ['groom', 'bride']) {
+      const age = getApplicantAgeFromForm(submittedApplicationData, person);
+      if (age === null) {
+        return res.status(400).json({ message: `Enter a valid birth date for the ${person}.` });
+      }
+      if (age < 18) {
+        return res.status(400).json({ message: `The ${person} must be at least 18 years old to marry.` });
+      }
+      if (!getAllowedCivilStatuses(submittedApplicationData[`${person}Citizenship`])
+        .includes(submittedApplicationData[`${person}CivilStatus`])) {
+        return res.status(400).json({
+          message: `Select a valid civil status for the ${person}. Divorced is only allowed for foreign citizens.`,
+        });
+      }
+      const citizenship = String(submittedApplicationData[`${person}Citizenship`] || '').trim().toLowerCase();
+      if (['naturalized filipino', 'dual citizen'].includes(citizenship)) {
+        const applicantLabel = person === 'groom' ? 'Groom' : 'Bride';
+        if (!req.body.documents?.[`philippineCitizenshipProof${applicantLabel}`]) {
+          return res.status(400).json({ message: `Upload proof of Philippine citizenship for the ${person}.` });
+        }
+      }
+      if (submittedApplicationData[`${person}CivilStatus`] === 'Widowed') {
+        submittedApplicationData[`${person}PreviouslyMarried`] = 'Yes';
+        submittedApplicationData[`${person}DissolutionMethod`] = 'Death of spouse';
+        submittedApplicationData[`${person}DissolutionMethodOther`] = '';
+        const applicantLabel = person === 'groom' ? 'Groom' : 'Bride';
+        if (!req.body.documents?.[`deathCertificate${applicantLabel}`]) {
+          return res.status(400).json({ message: `Upload the death certificate for the ${person}.` });
+        }
+      }
+      const fatherStatus = submittedApplicationData[`${person}FatherStatus`];
+      const motherStatus = submittedApplicationData[`${person}MotherStatus`];
+      if (!['Alive', 'Deceased'].includes(fatherStatus) || !['Alive', 'Deceased'].includes(motherStatus)) {
+        return res.status(400).json({ message: `Select whether both parents of the ${person} are alive or deceased.` });
+      }
+      const bothParentsDeceased = fatherStatus === 'Deceased' && motherStatus === 'Deceased';
+      if (bothParentsDeceased && age <= 24) {
+        const guardianDocumentKey = age <= 20 ? `guardianConsent${person === 'groom' ? 'Groom' : 'Bride'}` : `guardianAdvice${person === 'groom' ? 'Groom' : 'Bride'}`;
+        const affidavitDocumentKey = `guardianAffidavit${person === 'groom' ? 'Groom' : 'Bride'}`;
+        const documents = req.body.documents && typeof req.body.documents === 'object'
+          ? req.body.documents
+          : {};
+        const guardianName = String(submittedApplicationData[`${person}AdvisorName`] || '').trim();
+        const guardianRelationship = String(submittedApplicationData[`${person}AdvisorRelationship`] || '').trim();
+        if (!guardianName || !guardianRelationship || !documents[guardianDocumentKey] || !documents[affidavitDocumentKey]) {
+          return res.status(400).json({
+            message: `Provide the nearest of kin / guardian's consent or advice and affidavit for the ${person}.`,
+          });
+        }
+      }
       if (submittedApplicationData[`${person}PreviouslyMarried`] === 'Yes'
         && !isValidMarriageDissolutionDate(submittedApplicationData, person)) {
         return res.status(400).json({
@@ -1346,18 +1756,25 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
     if (!isValidAppointmentDate(preferredAppointmentDate)) {
       return res.status(400).json({ message: 'Enter a valid appointment date.' });
     }
-    const today = new Date();
-    const todayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    if (preferredAppointmentDate < todayKey) {
-      return res.status(400).json({ message: 'Appointment dates cannot be in the past.' });
-    }
     if (!APPOINTMENT_TIME_OPTIONS.some(({ value }) => value === preferredAppointmentTime)) {
       return res.status(400).json({ message: 'Enter a valid appointment time.' });
     }
 
-    const occupiedTimes = await getOccupiedAppointmentTimes(preferredAppointmentDate);
-    if (occupiedTimes.has(preferredAppointmentTime)) {
-      return res.status(409).json({ message: 'That appointment time is no longer available. Choose another time.' });
+    const holidays = await OfficeHoliday.find({ date: preferredAppointmentDate }).select('date name').lean();
+    const dateAvailability = getAppointmentDateAvailability(preferredAppointmentDate, {
+      todayKey: getManilaDateKey(),
+      holidays,
+    });
+    if (!dateAvailability.available) {
+      return res.status(400).json({ message: getAppointmentDateBlockMessage(dateAvailability) });
+    }
+
+    const occupiedCounts = await getOccupiedAppointmentCounts(
+      preferredAppointmentDate,
+      addDateDays(preferredAppointmentDate, 1),
+    );
+    if ((occupiedCounts.get(`${preferredAppointmentDate}|${preferredAppointmentTime}`) || 0) >= APPOINTMENT_CAPACITY_PER_SLOT) {
+      return res.status(409).json({ message: 'That appointment time is fully booked. Choose another time.' });
     }
 
     claimedApplicationId = new mongoose.Types.ObjectId();
@@ -1422,16 +1839,39 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
     delete applicantFields.secondAppointmentReminderClaimedAt;
     delete applicantFields.secondAppointmentReminderSentAt;
     delete applicantFields.appointmentSlotKey;
-    const application = await Application.create({
-      ...applicantFields,
-      _id: claimedApplicationId,
-      applicantEmail: req.user.email,
-      appointmentSlotKey: getAppointmentSlotKey(preferredAppointmentDate, preferredAppointmentTime),
-      status: 'For Review',
-      paymentMethod: FIXED_PAYMENT_METHOD,
-      paymentAmount: FIXED_PAYMENT_AMOUNT,
-      applicationData,
-    });
+    delete applicantFields.appointmentReference;
+    const appointmentReference = await allocateAppointmentReference(preferredAppointmentDate);
+    let application;
+    for (let lane = 1; lane <= APPOINTMENT_CAPACITY_PER_SLOT; lane += 1) {
+      try {
+        application = await Application.create({
+          ...applicantFields,
+          _id: claimedApplicationId,
+          applicantEmail: req.user.email,
+          ...(clientSubmissionId ? { clientSubmissionId } : {}),
+          preferredAppointmentDate,
+          preferredAppointmentTime,
+          appointmentSlotKey: getAppointmentSlotKey(preferredAppointmentDate, preferredAppointmentTime, lane),
+          appointmentReference,
+          status: 'For Review',
+          paymentMethod: FIXED_PAYMENT_METHOD,
+          paymentAmount: FIXED_PAYMENT_AMOUNT,
+          applicationData,
+        });
+        break;
+      } catch (error) {
+        if (error.code === 11000 && error.keyPattern?.appointmentSlotKey) continue;
+        throw error;
+      }
+    }
+    if (!application) {
+      await ApplicantAccount.updateOne(
+        { _id: req.user.id, activeApplicationId: claimedApplicationId },
+        { $unset: { activeApplicationId: 1, activeApplicationClaimedAt: 1 } },
+      );
+      claimedApplicationId = null;
+      return res.status(409).json({ message: 'That appointment time was just fully booked. Choose another time.' });
+    }
     await ApplicantAccount.updateOne(
       { _id: req.user.id, activeApplicationId: claimedApplicationId },
       { $unset: { activeApplicationId: 1, activeApplicationClaimedAt: 1 } },
@@ -1451,8 +1891,12 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
         { $unset: { activeApplicationId: 1, activeApplicationClaimedAt: 1 } },
       );
     }
-    if (error.code === 11000 && error.keyPattern?.appointmentSlotKey) {
-      return res.status(409).json({ message: 'That appointment time was just booked. Choose another time.' });
+    if (error.code === 11000 && error.keyPattern?.clientSubmissionId) {
+      const existingSubmission = await Application.findOne({
+        applicantEmail: req.user.email,
+        clientSubmissionId: String(req.body.clientSubmissionId || '').trim(),
+      }).lean();
+      if (existingSubmission) return res.json(existingSubmission);
     }
     res.status(400).json({ message: 'Unable to save application.', error: error.message });
   }
@@ -1471,6 +1915,97 @@ app.get('/api/applications', requireRoles(['applicant', 'admin', 'superadmin']),
   } catch (error) {
     console.error('Unable to load applications:', error.message);
     res.status(500).json({ message: 'Unable to load applications.', error: error.message });
+  }
+});
+
+app.get('/api/applications/returning-applicant', requireRoles(['applicant']), async (req, res) => {
+  const searchName = String(req.query.name || '').trim();
+  if (searchName.length < 3 || searchName.length > 200) {
+    return res.status(400).json({ message: 'Enter the applicant’s full name to search.' });
+  }
+
+  const normalizeName = (value) => String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const requestedName = normalizeName(searchName);
+  const returningFields = [
+    'FirstName',
+    'MiddleName',
+    'LastName',
+    'Suffix',
+    'Dob',
+    'DobDay',
+    'DobMonth',
+    'DobYear',
+    'BirthPlaceCity',
+    'BirthPlaceProvince',
+    'BirthPlaceCountry',
+    'Gender',
+    'Citizenship',
+    'CivilStatus',
+    'Religion',
+    'ResidenceHouseNo',
+    'ResidenceStreet',
+    'ResidenceBarangay',
+    'ResidenceCity',
+    'ResidenceProvince',
+    'ResidenceCountry',
+    'ResidenceZipCode',
+    'Mobile',
+    'Email',
+    'FatherFirstName',
+    'FatherMiddleName',
+    'FatherLastName',
+    'MotherMaidenFirstName',
+    'MotherMaidenMiddleName',
+    'MotherMaidenLastName',
+  ];
+  const projection = ['groom', 'bride'].flatMap((prefix) => [
+    ...['FullName', ...returningFields].map((field) => `${prefix}${field}`),
+    ...['FullName', ...returningFields].map((field) => `applicationData.${prefix}${field}`),
+  ]).join(' ');
+
+  try {
+    const previousApplications = await Application.find({ applicantEmail: req.user.email })
+      .sort({ createdAt: -1 })
+      .select(projection)
+      .lean();
+
+    for (const application of previousApplications) {
+      const applicationData = application.applicationData || {};
+      for (const prefix of ['groom', 'bride']) {
+        const applicantName = (field) => {
+          const nestedValue = applicationData[`${prefix}${field}`];
+          return nestedValue !== undefined && nestedValue !== null && nestedValue !== ''
+            ? nestedValue
+            : application[`${prefix}${field}`];
+        };
+        const nameParts = ['FirstName', 'MiddleName', 'LastName', 'Suffix']
+          .map((field) => applicantName(field))
+          .filter(Boolean);
+        const storedName = applicantName('FullName') || nameParts.join(' ');
+        const nameVariants = [
+          storedName,
+          [applicantName('FirstName'), applicantName('LastName')].filter(Boolean).join(' '),
+        ];
+        if (!nameVariants.some((candidate) => normalizeName(candidate) === requestedName)) continue;
+
+        const fields = Object.fromEntries(returningFields
+          .map((field) => [field, applicantName(field)])
+          .filter(([, value]) => value !== undefined && value !== null && value !== ''));
+        res.set('Cache-Control', 'no-store');
+        return res.json({ found: true, matchedName: storedName, fields });
+      }
+    }
+
+    res.set('Cache-Control', 'no-store');
+    return res.json({ found: false });
+  } catch (error) {
+    console.error('Unable to search returning applicant records:', error.message);
+    return res.status(500).json({ message: 'Unable to search previous applications.' });
   }
 });
 
@@ -1517,16 +2052,11 @@ app.put('/api/applications/:id/payment-receipt', requireRoles(['applicant']), as
     if (isDatabaseUnavailable(res, 'Payment receipt upload')) return;
 
     const receipt = req.body.receipt;
-    const receiptMatch = typeof receipt === 'string'
-      ? /^data:(image\/(?:jpeg|png)|application\/pdf);base64,([A-Za-z0-9+/]+={0,2})$/.exec(receipt)
-      : null;
-    if (!receiptMatch) {
-      return res.status(400).json({ message: 'Upload a JPEG, PNG, or PDF receipt.' });
+    const receiptData = getPdfDataFromDataUrl(receipt);
+    if (!receiptData) {
+      return res.status(400).json({ message: 'Upload a valid PDF receipt only.' });
     }
-
-    const receiptData = Buffer.from(receiptMatch[2], 'base64');
-    if (receiptData.length === 0 || receiptData.length > 5 * 1024 * 1024
-      || receiptData.toString('base64') !== receiptMatch[2]) {
+    if (receiptData.length > 5 * 1024 * 1024) {
       return res.status(400).json({ message: 'The receipt must be no larger than 5 MB.' });
     }
 
@@ -1575,6 +2105,12 @@ app.put('/api/applications/:id/admin-information', requireRoles(['admin', 'super
       ...Object.fromEntries(entries.map(([key, value]) => [key, String(value)])),
     };
     for (const person of ['groom', 'bride']) {
+      const civilStatus = String(updatedData[`${person}CivilStatus`] || '').trim();
+      if (civilStatus && !getAllowedCivilStatuses(updatedData[`${person}Citizenship`]).includes(civilStatus)) {
+        return res.status(400).json({
+          message: `Select a valid civil status for the ${person}. Divorced is only allowed for foreign citizens.`,
+        });
+      }
       if (updatedData[`${person}PreviouslyMarried`] === 'Yes'
         && !isValidMarriageDissolutionDate(updatedData, person)) {
         return res.status(400).json({
@@ -1721,7 +2257,7 @@ app.put('/api/applications/:id/status', requireRoles(['superadmin']), async (req
   }
 });
 
-app.put('/api/applications/:id/first-appointment/attendance', requireRoles(['admin', 'superadmin']), async (req, res) => {
+app.put('/api/applications/:id/first-appointment/attendance', requireRoles(['admin']), async (req, res) => {
   try {
     const application = await Application.findById(req.params.id).lean();
     if (!application) return res.status(404).json({ message: 'Application not found.' });
@@ -2131,16 +2667,9 @@ app.put('/api/applications/:id/documents/:documentKey', requireRoles(['admin', '
       return res.status(400).json({ message: 'Invalid document key.' });
     }
 
-    const dataUrlMatch = typeof document === 'string'
-      ? /^data:(image\/(?:jpeg|png|webp)|application\/pdf);base64,([A-Za-z0-9+/]+={0,2})$/.exec(document)
-      : null;
-    if (!dataUrlMatch) {
-      return res.status(400).json({ message: 'Choose a JPEG, PNG, WebP, or PDF document.' });
-    }
-
-    const documentBytes = Buffer.from(dataUrlMatch[2], 'base64');
-    if (documentBytes.length === 0 || documentBytes.toString('base64') !== dataUrlMatch[2]) {
-      return res.status(400).json({ message: 'The selected document is invalid.' });
+    const documentBytes = getPdfDataFromDataUrl(document);
+    if (!documentBytes) {
+      return res.status(400).json({ message: 'Upload a valid PDF document only.' });
     }
     if (documentBytes.length > MAX_APPLICATION_DOCUMENT_BYTES) {
       return res.status(413).json({ message: 'Replacement documents must be 20 MB or smaller.' });
