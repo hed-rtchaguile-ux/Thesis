@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { getApiUrl } from '../../apiBaseUrl'
 import logoImage from '../../assets/wedrings-mark-small.png'
 import './LoginPage.css'
 
@@ -54,7 +55,7 @@ export default function PasswordRecoveryPage({ mode }) {
         : step === 'code'
           ? { email, code }
           : { token: resetToken, password }
-      const response = await fetch(endpoint, {
+      const response = await fetch(getApiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),

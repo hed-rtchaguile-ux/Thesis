@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import { queueMutation } from '../offlineQueue'
+import { getApiUrl } from '../apiBaseUrl'
 
 export const AuthContext = createContext(null)
 
@@ -26,6 +27,13 @@ export const demoAccounts = {
 }
 
 export function apiFetch(resource, options = {}) {
+  let apiUrl
+  try {
+    apiUrl = getApiUrl(resource)
+  } catch (error) {
+    return Promise.reject(error)
+  }
+
   const headers = new Headers(options.headers)
   const token = sessionStorage.getItem('wedrings-token')
   if (token) headers.set('Authorization', `Bearer ${token}`)
@@ -52,7 +60,7 @@ export function apiFetch(resource, options = {}) {
     return queueMutation(resource, { ...options, headers }).then(offlineResponse)
   }
 
-  return fetch(resource, { ...options, headers }).then((response) => {
+  return fetch(apiUrl, { ...options, headers }).then((response) => {
     if (response.status === 401) {
       window.dispatchEvent(new Event('wedrings:session-expired'))
     }

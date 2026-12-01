@@ -51,7 +51,13 @@ const app = express();
 const BACKEND_PORT = process.env.PORT || 5000;
 const DNS_PORT = Number(process.env.DNS_PORT || 5353);
 const DNS_HOST = process.env.DNS_HOST || '127.0.0.1';
-const ALLOWED_FRONTEND_ORIGIN = 'http://localhost:5173';
+const configuredFrontendOrigins = String(process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const allowedFrontendOrigins = new Set(configuredFrontendOrigins.length
+  ? configuredFrontendOrigins
+  : ['http://localhost:5173']);
 const APPLICATION_REQUEST_BODY_LIMIT = '75mb';
 const DATABASE_RESTORE_BODY_LIMIT = '100mb';
 const DATABASE_BACKUP_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -195,7 +201,10 @@ auditLogSchema.index({ createdAt: -1 });
 const AuditLog = mongoose.model('AuditLog', auditLogSchema, 'audit_logs');
 // Applying the CORS options const
 const corsOptions = {
-  origin: ALLOWED_FRONTEND_ORIGIN,
+  origin(origin, callback) {
+    if (!origin || allowedFrontendOrigins.has(origin)) return callback(null, true);
+    return callback(new Error('The request origin is not allowed.'));
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
   allowedHeaders: ['Content-Type', 'Authorization']

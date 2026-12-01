@@ -163,8 +163,16 @@ frontend and Express backend as two services in one deployment. The backend
 serves `/api/*`; the frontend handles the remaining routes. Vercel Services is
 currently a Beta feature.
 
-Configure these environment variables in the Vercel project for Production
-(and Preview if needed):
+For isolated preview testing, deploy a separate backend against a staging
+MongoDB database and staging backup bucket. Set `VITE_API_BASE_URL` only in the
+Vercel Preview environment to the staging backend origin, and set that
+backend's `FRONTEND_URL` to the stable Vercel preview origin. Leave the
+Production frontend's `VITE_API_BASE_URL` unset so its existing `/api` rewrite
+remains in effect. Configure the staging backend's `MONGODB_URI`,
+`BACKUP_S3_BUCKET`, `BACKUP_S3_REGION`, and a separate `BACKUP_ENCRYPTION_KEY`;
+never reuse the production database or backup bucket for preview tests.
+
+Configure these environment variables in the Vercel project for Production:
 
 - `MONGODB_URI`
 - `APP_AUTH_TOKEN_SECRET`

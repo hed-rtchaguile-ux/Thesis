@@ -1,3 +1,5 @@
+import { getApiUrl } from './apiBaseUrl'
+
 const DB_NAME = 'wedrings-offline'
 const STORE_NAME = 'mutations'
 let activeFlush
@@ -84,7 +86,7 @@ async function runMutationQueue() {
       }
       const token = sessionStorage.getItem('wedrings-token') || cachedToken
       if (token) headers.set('Authorization', `Bearer ${token}`)
-      const response = await fetch(mutation.resource, {
+      const response = await fetch(getApiUrl(mutation.resource), {
         method: mutation.method,
         headers,
         body: mutation.body,

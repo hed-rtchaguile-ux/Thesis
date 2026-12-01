@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AuthContext } from './auth'
+import { getApiUrl } from '../apiBaseUrl'
+import { parseApiResponse } from '../apiResponse'
 import { flushMutationQueue, queueMutation } from '../offlineQueue'
 import { PRIVACY_NOTICE_VERSION } from '../privacyNotice'
 
@@ -99,12 +101,12 @@ export function AuthProvider({ children }) {
     }
 
     try {
-      const response = await fetch('/api/auth/login', {
+      const response = await fetch(getApiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password }),
       })
-      const result = await response.json()
+      const result = await parseApiResponse(response)
 
       if (!response.ok) {
         if (response.status >= 500 && cachedAuth) return signInFromCache()
@@ -174,12 +176,12 @@ export function AuthProvider({ children }) {
     if (!navigator.onLine) return queueOfflineRegistration()
 
     try {
-      const response = await fetch('/api/auth/register', {
+      const response = await fetch(getApiUrl('/api/auth/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(registrationPayload),
       })
-      const result = await response.json()
+      const result = await parseApiResponse(response)
 
       if (!response.ok) {
         if (response.status >= 500) return queueOfflineRegistration()
