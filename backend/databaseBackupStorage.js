@@ -8,9 +8,12 @@ const {
 const { google } = require('googleapis');
 const { Readable } = require('node:stream');
 
-const GOOGLE_DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const GOOGLE_DRIVE_BACKUP_FOLDER_NAME = 'WedRings Database Backups';
+const GOOGLE_DRIVE_BACKUP_FOLDER_PROPERTY = 'wedringsBackupFolder';
+const GOOGLE_DRIVE_BACKUP_FOLDER_PROPERTY_VALUE = 'v1';
 let cachedS3Client;
 let cachedGoogleDriveClient;
+const googleDriveBackupFolderPromises = new WeakMap();
 
 function configurationError(message) {
   const error = new Error(message);
@@ -22,26 +25,16 @@ function getProvider(env) {
   return String(env.BACKUP_STORAGE_PROVIDER || 's3').trim().toLowerCase();
 }
 
-function parseGoogleDriveServiceAccount(env) {
-  const serializedAccount = String(env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON || '').trim();
-  if (!serializedAccount) {
-    throw configurationError('Configure GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON for Google Drive backups.');
+function getGoogleDriveOAuthCredentials(env) {
+  const clientId = String(env.GOOGLE_DRIVE_CLIENT_ID || '').trim();
+  const clientSecret = String(env.GOOGLE_DRIVE_CLIENT_SECRET || '').trim();
+  const refreshToken = String(env.GOOGLE_DRIVE_REFRESH_TOKEN || '').trim();
+  if (!clientId || !clientSecret || !refreshToken) {
+    throw configurationError(
+      'Configure GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, and GOOGLE_DRIVE_REFRESH_TOKEN for Google Drive backups.',
+    );
   }
-
-  let serviceAccount;
-  try {
-    serviceAccount = JSON.parse(serializedAccount);
-  } catch {
-    throw configurationError('GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON must contain valid service-account JSON.');
-  }
-  if (!serviceAccount
-    || typeof serviceAccount !== 'object'
-    || Array.isArray(serviceAccount)
-    || typeof serviceAccount.client_email !== 'string'
-    || typeof serviceAccount.private_key !== 'string') {
-    throw configurationError('GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON must include client_email and private_key.');
-  }
-  return serviceAccount;
+  return { clientId, clientSecret, refreshToken };
 }
 
 function isDatabaseBackupStorageConfigured(env = process.env) {
@@ -55,9 +48,9 @@ function isDatabaseBackupStorageConfigured(env = process.env) {
   }
   if (provider === 'google-drive') {
     return Boolean(
-      String(env.GOOGLE_DRIVE_FOLDER_ID || '').trim()
-      && String(env.GOOGLE_DRIVE_SHARED_DRIVE_ID || '').trim()
-      && String(env.GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON || '').trim(),
+      String(env.GOOGLE_DRIVE_CLIENT_ID || '').trim()
+      && String(env.GOOGLE_DRIVE_CLIENT_SECRET || '').trim()
+      && String(env.GOOGLE_DRIVE_REFRESH_TOKEN || '').trim(),
     );
   }
   return false;
@@ -148,34 +141,68 @@ function createS3BackupStorage(env, s3Client) {
 }
 
 function createGoogleDriveBackupStorage(env, driveClient) {
-  const sharedDriveId = String(env.GOOGLE_DRIVE_SHARED_DRIVE_ID || '').trim();
-  const folderId = String(env.GOOGLE_DRIVE_FOLDER_ID || '').trim();
-  if (!/^[A-Za-z0-9_-]+$/.test(sharedDriveId) || !/^[A-Za-z0-9_-]+$/.test(folderId)) {
-    throw configurationError('Configure GOOGLE_DRIVE_SHARED_DRIVE_ID and GOOGLE_DRIVE_FOLDER_ID for Google Drive backups.');
-  }
-  const serviceAccount = parseGoogleDriveServiceAccount(env);
+  const { clientId, clientSecret, refreshToken } = getGoogleDriveOAuthCredentials(env);
   if (!driveClient && !cachedGoogleDriveClient) {
-    const auth = new google.auth.GoogleAuth({
-      credentials: serviceAccount,
-      scopes: [GOOGLE_DRIVE_SCOPE],
-    });
+    const auth = new google.auth.OAuth2(clientId, clientSecret);
+    auth.setCredentials({ refresh_token: refreshToken });
     cachedGoogleDriveClient = google.drive({ version: 'v3', auth });
   }
   const drive = driveClient || cachedGoogleDriveClient;
+  let folderIdPromise = googleDriveBackupFolderPromises.get(drive);
+
+  async function getBackupFolderId() {
+    if (!folderIdPromise) {
+      const folderQuery = [
+        `appProperties has { key='${GOOGLE_DRIVE_BACKUP_FOLDER_PROPERTY}' and value='${GOOGLE_DRIVE_BACKUP_FOLDER_PROPERTY_VALUE}' }`,
+        "mimeType = 'application/vnd.google-apps.folder'",
+        'trashed = false',
+      ].join(' and ');
+      const pendingFolderId = (async () => {
+        const result = await drive.files.list({
+          q: folderQuery,
+          spaces: 'drive',
+          pageSize: 100,
+          fields: 'files(id,createdTime)',
+        });
+        const folders = (result.data.files || [])
+          .filter((file) => file.id)
+          .sort((left, right) => new Date(left.createdTime || 0) - new Date(right.createdTime || 0));
+        if (folders.length) return folders[0].id;
+
+        const created = await drive.files.create({
+          requestBody: {
+            name: GOOGLE_DRIVE_BACKUP_FOLDER_NAME,
+            mimeType: 'application/vnd.google-apps.folder',
+            appProperties: {
+              [GOOGLE_DRIVE_BACKUP_FOLDER_PROPERTY]: GOOGLE_DRIVE_BACKUP_FOLDER_PROPERTY_VALUE,
+            },
+          },
+          fields: 'id',
+        });
+        if (!created.data.id) throw new Error('Google Drive did not return an ID for the backup folder.');
+        return created.data.id;
+      })();
+      folderIdPromise = pendingFolderId.catch((error) => {
+        googleDriveBackupFolderPromises.delete(drive);
+        folderIdPromise = undefined;
+        throw error;
+      });
+      googleDriveBackupFolderPromises.set(drive, folderIdPromise);
+    }
+    return folderIdPromise;
+  }
 
   return {
     provider: 'google-drive',
     isValidBackupId: (id) => /^[A-Za-z0-9_-]{1,256}$/.test(id),
     async listObjects() {
+      const folderId = await getBackupFolderId();
       const objects = [];
       let pageToken;
       do {
         const result = await drive.files.list({
           q: `'${folderId}' in parents and trashed = false`,
-          corpora: 'drive',
-          driveId: sharedDriveId,
-          includeItemsFromAllDrives: true,
-          supportsAllDrives: true,
+          spaces: 'drive',
           pageSize: 1000,
           pageToken,
           fields: 'nextPageToken,files(id,name,size,createdTime)',
@@ -194,6 +221,7 @@ function createGoogleDriveBackupStorage(env, driveClient) {
       return objects.sort((left, right) => new Date(right.createdAt || 0) - new Date(left.createdAt || 0));
     },
     async putObject(name, body) {
+      const folderId = await getBackupFolderId();
       const result = await drive.files.create({
         requestBody: {
           name,
@@ -204,7 +232,6 @@ function createGoogleDriveBackupStorage(env, driveClient) {
           mimeType: 'application/octet-stream',
           body: Readable.from([body]),
         },
-        supportsAllDrives: true,
         fields: 'id,name,size,createdTime',
       });
       return {
@@ -216,14 +243,14 @@ function createGoogleDriveBackupStorage(env, driveClient) {
     },
     async getObject(id) {
       const [metadata, content] = await Promise.all([
-        drive.files.get({ fileId: id, supportsAllDrives: true, fields: 'id,name' }),
-        drive.files.get({ fileId: id, alt: 'media', supportsAllDrives: true }, { responseType: 'stream' }),
+        drive.files.get({ fileId: id, fields: 'id,name' }),
+        drive.files.get({ fileId: id, alt: 'media' }, { responseType: 'stream' }),
       ]);
       return { body: content.data, name: metadata.data.name };
     },
     async deleteObjects(objects) {
       for (const { id } of objects) {
-        await drive.files.delete({ fileId: id, supportsAllDrives: true });
+        await drive.files.delete({ fileId: id });
       }
     },
   };

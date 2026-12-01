@@ -1,0 +1,95 @@
+.privacy-policy-page {
+  min-height: 100vh;
+  padding: 24px;
+  background: #f4f4f2;
+  color: #242a32;
+  font-family: 'Segoe UI', sans-serif;
+}
+
+.privacy-policy-header,
+.privacy-policy-card {
+  width: min(860px, 100%);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.privacy-policy-header {
+  margin-bottom: 20px;
+}
+
+.privacy-policy-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: #174b41;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-decoration: none;
+}
+
+.privacy-policy-brand img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+
+.privacy-policy-card {
+  padding: clamp(24px, 5vw, 48px);
+  border: 1px solid #e0e3e2;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(27, 38, 35, 0.07);
+  line-height: 1.65;
+}
+
+.privacy-policy-draft {
+  margin: 0 0 28px;
+  padding: 14px 16px;
+  border: 1px solid #d5a248;
+  border-left-width: 5px;
+  border-radius: 8px;
+  background: #fff8e8;
+  color: #68460d;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.privacy-policy-card h1,
+.privacy-policy-card h2 {
+  color: #25372f;
+  line-height: 1.25;
+}
+
+.privacy-policy-card h1 {
+  margin: 0 0 20px;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: clamp(30px, 4vw, 42px);
+  font-weight: 500;
+}
+
+.privacy-policy-card h2 {
+  margin: 30px 0 8px;
+  font-size: 19px;
+}
+
+.privacy-policy-card p {
+  margin: 0 0 14px;
+}
+
+.privacy-policy-footer {
+  margin-top: 32px;
+  padding-top: 20px;
+  border-top: 1px solid #e5e8e6;
+}
+
+.privacy-policy-footer a {
+  color: #174b41;
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .privacy-policy-page {
+    padding: 16px;
+  }
+}

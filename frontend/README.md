@@ -25,12 +25,14 @@ stored with the applicant account. Offline signup queues the same consent
 metadata and records it when the registration reaches the server. Confirm the
 notice's official privacy contact and retention wording with the Municipal
 Civil Registrar before treating it as final legal text.
+The public `/privacy-policy` route is a draft for official review and must not
+be submitted to Google as the final policy until that review is complete.
 
 ## Super Admin backup and recovery
 
 The Super Admin Backup & Recovery page stores encrypted database snapshots in
 the configured private cloud storage: S3-compatible storage by default, or a
-Google Shared Drive when `BACKUP_STORAGE_PROVIDER=google-drive`. The running
+Google Drive account when `BACKUP_STORAGE_PROVIDER=google-drive`. The running
 backend checks hourly and creates a snapshot at startup when none exists, then
 weekly; cloud backups older than seven days are removed. Super Admins can
 download a cloud copy to a local device or upload a downloaded backup to
@@ -43,34 +45,45 @@ key must be a base64-encoded 32-byte value and must be preserved; losing it
 makes encrypted backups unrecoverable. For S3, configure
 `BACKUP_S3_BUCKET` and `BACKUP_S3_REGION`, and grant the backend limited
 permissions to the private bucket. To use Google Drive, set
-`BACKUP_STORAGE_PROVIDER=google-drive`. Enable the Google Drive API in a Google
-Cloud project, create a service account and JSON key, then grant its
-`client_email` permission to create, read, and delete files in a dedicated
-Shared Drive backup folder. Configure `GOOGLE_DRIVE_SHARED_DRIVE_ID`,
-`GOOGLE_DRIVE_FOLDER_ID`, and the complete service-account JSON in the secret
-backend variable `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON`. Backups are encrypted by
-the backend before upload. The current backup upload restore limit is 100 MB.
-
-To keep a local office copy in sync with Google Drive, install Google Drive for
-desktop on an authorized office computer, sign in with the managed Workspace
-account, and make the restricted backup folder available offline. The website
-cannot silently download files to a user's computer by itself.
+`BACKUP_STORAGE_PROVIDER=google-drive`. The backend uses OAuth for one Google
+account and requests the limited `drive.file` scope. It creates a dedicated
+`WedRings Database Backups` folder in that account's My Drive; no folder ID is
+needed. This is a new app-owned folder, not an existing manually created folder.
+Backups are encrypted by the backend before upload. The current backup upload
+restore limit is 100 MB.
 
 Google Drive setup:
 
 1. In Google Cloud Console, create/select a project and enable the Google Drive
-   API.
-2. Create a service account and a JSON key. Add the service account's
-   `client_email` to a dedicated Shared Drive backup folder with permission to
-   upload, read, and move expired files to trash.
-3. Set `BACKUP_STORAGE_PROVIDER=google-drive`,
-   `GOOGLE_DRIVE_SHARED_DRIVE_ID`, `GOOGLE_DRIVE_FOLDER_ID`,
-   `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON`, and `BACKUP_ENCRYPTION_KEY` in the
-   backend host's environment settings. The service-account JSON and encryption
-   key are secrets; do not commit them or expose them to the frontend.
-4. On an authorized office computer, use Drive for desktop with the managed
-   account and mark the backup folder available offline to sync encrypted
-   backup files to that device.
+   API. Configure the OAuth consent screen for the Google account that will own
+   the backups. Publish the consent screen to Production before relying on
+   scheduled backups; refresh tokens for apps left in Testing can expire after
+   seven days.
+2. Create an OAuth client ID for a Web application and add
+   `https://developers.google.com/oauthplayground` as an authorized redirect URI.
+3. In Google OAuth Playground, open settings, enable **Use your own OAuth
+   credentials**, and enter the OAuth client ID and secret. Request the scope
+   `https://www.googleapis.com/auth/drive.file`, authorize with the intended
+   WedRings Google account, and exchange the authorization code for tokens.
+   Keep the refresh token private.
+4. Configure `BACKUP_STORAGE_PROVIDER=google-drive`,
+   `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`,
+   `GOOGLE_DRIVE_REFRESH_TOKEN`, and `BACKUP_ENCRYPTION_KEY` in the backend
+   host's environment settings. Store the client secret, refresh token, and
+   encryption key as secrets. Never put them in Git, Vercel frontend variables,
+   or chat.
+5. After the first backup operation creates the folder, optionally share
+   `WedRings Database Backups` with the WedRingsVilla account as Editor. To keep
+   a local office copy in sync, install Google Drive for desktop on an
+   authorized office computer, sign in with the same Google account that
+   authorized OAuth, and make the backup folder available offline. The website
+   cannot silently download files to a user's computer by itself.
+
+The OAuth grant is limited to Drive files created by this application. The
+backend only creates, lists, downloads, and removes encrypted backup files in
+its app-owned folder. If the Google account's OAuth consent screen is left in
+Testing, its refresh token can expire after seven days and scheduled backups
+will stop until authorization is renewed.
 
 ## Offline applicant workflow
 
@@ -200,8 +213,9 @@ Production frontend's `VITE_API_BASE_URL` unset so its existing `/api` rewrite
 remains in effect. Configure the staging backend's `MONGODB_URI` and a
 separate `BACKUP_ENCRYPTION_KEY`. To use Google Drive for staging, set
 `BACKUP_STORAGE_PROVIDER=google-drive` and configure the Google Drive
-variables above for a dedicated staging folder. Never reuse the production
-database, Drive folder, service account, or encryption key for preview tests.
+OAuth variables above with an account and app-owned folder dedicated to
+staging. Never reuse the production database, Google account, or encryption key
+for preview tests.
 
 Configure these environment variables in the Vercel project for Production:
 

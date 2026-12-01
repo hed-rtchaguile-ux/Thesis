@@ -146,7 +146,7 @@ export default function BackupRecovery() {
           <h2 id="backup-recovery-title">Backup &amp; Recovery</h2>
           <p>
             {backupData?.storageProvider === 'google-drive'
-              ? 'Encrypted database backups are stored in the configured Google Shared Drive. Google Drive for desktop can sync the folder to an authorized office computer.'
+              ? 'Encrypted database backups are stored in the configured Google Drive account. Google Drive for desktop can sync the folder to an authorized office computer.'
               : 'Encrypted database backups are stored separately from MongoDB and can be downloaded to a secure device.'}
           </p>
         </div>

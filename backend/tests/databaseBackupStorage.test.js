@@ -7,23 +7,24 @@ const {
   ListObjectsV2Command,
   PutObjectCommand,
 } = require('@aws-sdk/client-s3');
-const { getDatabaseBackupStorage } = require('../databaseBackupStorage');
+const {
+  getDatabaseBackupStorage,
+  isDatabaseBackupStorageConfigured,
+} = require('../databaseBackupStorage');
 
 function googleDriveEnvironment() {
   return {
     BACKUP_STORAGE_PROVIDER: 'google-drive',
-    GOOGLE_DRIVE_SHARED_DRIVE_ID: 'shared-drive-id',
-    GOOGLE_DRIVE_FOLDER_ID: 'backup-folder-id',
-    GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON: JSON.stringify({
-      client_email: 'backup-service@example.iam.gserviceaccount.com',
-      private_key: 'test-private-key',
-    }),
+    GOOGLE_DRIVE_CLIENT_ID: 'test-client-id',
+    GOOGLE_DRIVE_CLIENT_SECRET: 'test-client-secret',
+    GOOGLE_DRIVE_REFRESH_TOKEN: 'test-refresh-token',
   };
 }
 
-test('lists encrypted backup files from every Shared Drive page', async () => {
+test('lists encrypted backup files from every app-owned Drive folder page', async () => {
   const listRequests = [];
   const pages = [
+    { files: [{ id: 'backup-folder-id', createdTime: '2026-01-01T00:00:00.000Z' }] },
     {
       files: [
         { id: 'backup-file_1', name: 'first.wrbackup', size: '12', createdTime: '2026-01-01T00:00:00.000Z' },
@@ -53,17 +54,24 @@ test('lists encrypted backup files from every Shared Drive page', async () => {
     { id: 'backup-file_2', name: 'second.wrbackup', size: 24 },
     { id: 'backup-file_1', name: 'first.wrbackup', size: 12 },
   ]);
-  assert.equal(listRequests[0].driveId, 'shared-drive-id');
-  assert.equal(listRequests[0].supportsAllDrives, true);
-  assert.equal(listRequests[0].q, "'backup-folder-id' in parents and trashed = false");
-  assert.equal(listRequests[1].pageToken, 'next-page');
+  assert.match(listRequests[0].q, /appProperties has/);
+  assert.equal(listRequests[1].q, "'backup-folder-id' in parents and trashed = false");
+  assert.equal(listRequests[2].pageToken, 'next-page');
 });
 
-test('uploads, downloads, and deletes backups using Shared Drive file IDs', async () => {
+test('creates an app-owned folder, then uploads, downloads, and deletes backups', async () => {
   const calls = [];
   const drive = {
     files: {
+      async list(request) {
+        calls.push({ type: 'list', request });
+        return { data: { files: [] } };
+      },
       async create(request) {
+        if (request.requestBody.mimeType === 'application/vnd.google-apps.folder') {
+          calls.push({ type: 'create-folder', request });
+          return { data: { id: 'backup-folder-id' } };
+        }
         const chunks = [];
         for await (const chunk of request.media.body) chunks.push(chunk);
         calls.push({ type: 'create', request, body: Buffer.concat(chunks).toString() });
@@ -95,19 +103,24 @@ test('uploads, downloads, and deletes backups using Shared Drive file IDs', asyn
 
   assert.equal(uploaded.id, 'backup-file_1');
   assert.equal(uploaded.size, 9);
-  assert.equal(calls[0].body, 'encrypted');
-  assert.deepEqual(calls[0].request.requestBody.parents, ['backup-folder-id']);
-  assert.equal(calls[0].request.supportsAllDrives, true);
+  assert.equal(calls[1].request.requestBody.name, 'WedRings Database Backups');
+  assert.equal(calls[1].request.requestBody.appProperties.wedringsBackupFolder, 'v1');
+  assert.equal(calls[2].body, 'encrypted');
+  assert.deepEqual(calls[2].request.requestBody.parents, ['backup-folder-id']);
   assert.equal(Buffer.concat(downloadedChunks).toString(), 'encrypted');
   assert.equal(downloaded.name, 'backup.wrbackup');
-  assert.equal(calls[3].request.fileId, 'backup-file_1');
-  assert.equal(calls[3].request.supportsAllDrives, true);
+  assert.equal(calls[4].request.fileId, 'backup-file_1');
 });
 
-test('requires a valid Shared Drive service account and accepts only safe file IDs', () => {
+test('requires OAuth credentials and accepts only safe Google Drive file IDs', () => {
+  assert.equal(isDatabaseBackupStorageConfigured(googleDriveEnvironment()), true);
+  assert.equal(isDatabaseBackupStorageConfigured({
+    BACKUP_STORAGE_PROVIDER: 'google-drive',
+    GOOGLE_DRIVE_CLIENT_ID: 'test-client-id',
+  }), false);
   assert.throws(
     () => getDatabaseBackupStorage({ BACKUP_STORAGE_PROVIDER: 'google-drive' }),
-    /GOOGLE_DRIVE_SHARED_DRIVE_ID and GOOGLE_DRIVE_FOLDER_ID/,
+    /GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, and GOOGLE_DRIVE_REFRESH_TOKEN/,
   );
   const storage = getDatabaseBackupStorage(googleDriveEnvironment(), {
     googleDriveClient: { files: {} },

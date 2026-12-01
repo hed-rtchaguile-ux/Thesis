@@ -106,6 +106,9 @@ export default function ApplicantSignup() {
                 privacy questions or requests, contact the Municipal Civil Registrar’s Office, Villaverde. Please
                 inform your partner before entering their personal information.
               </p>
+              <p>
+                <Link to="/privacy-policy">Read the full Data Privacy Notice (draft for review)</Link>
+              </p>
             </section>
             <label className="signup-privacy-consent" htmlFor="signup-privacy-consent">
               <input

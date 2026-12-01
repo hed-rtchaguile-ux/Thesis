@@ -14,6 +14,7 @@ const ApplicantRegistration = lazy(() => import('./pages/Registration/ApplicantR
 const ApplicantSignup = lazy(() => import('./pages/Registration/ApplicantSignup'))
 const LoginPage = lazy(() => import('./pages/login/LoginPage'))
 const PasswordRecoveryPage = lazy(() => import('./pages/login/PasswordRecoveryPage'))
+const PrivacyPolicyPage = lazy(() => import('./pages/PrivacyPolicyPage'))
 
 function PageLoadingFallback() {
   return <div className="page-loading" role="status">Loading page...</div>
@@ -157,6 +158,7 @@ function App() {
           <Route path="/forgot-password" element={<PasswordRecoveryPage mode="request" />} />
           <Route path="/reset-password" element={<PasswordRecoveryPage mode="reset" />} />
           <Route path="/register" element={<ApplicantSignup />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
           <Route path="/applicant/login" element={<Navigate to="/login" replace />} />
           <Route path="/admin/login" element={<Navigate to="/login" replace />} />
           <Route path="/superadmin/login" element={<Navigate to="/login" replace />} />
