@@ -7,6 +7,7 @@ const systemDns = require('node:dns');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { buildPrintFormDocument } = require('./printForm');
 const { getPdfDataFromDataUrl } = require('./documentFormats');
@@ -61,7 +62,13 @@ const DATABASE_BACKUP_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 const DATABASE_BACKUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const DATABASE_BACKUP_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_APPLICATION_DOCUMENT_BYTES = 20 * 1024 * 1024;
-const MAX_MONGODB_DOCUMENT_BYTES = 16 * 1024 * 1024;
+const APPLICATION_DOCUMENT_BUCKET_NAME = 'applicationDocuments';
+const APPLICATION_DOCUMENT_REFERENCE_PREFIX = 'gridfs:';
+const DISSOLUTION_METHOD_BY_CIVIL_STATUS = {
+  Widowed: 'Death of spouse',
+  Annulled: 'Annulment',
+  Divorced: 'Divorce',
+};
 const DATABASE_CONNECTION_STRING = process.env.MONGODB_URI;
 const APP_AUTH_TOKEN_SECRET = process.env.APP_AUTH_TOKEN_SECRET || process.env.AUTH_TOKEN_SECRET || (process.env.NODE_ENV === 'production' ? '' : crypto.randomBytes(32).toString('hex'));
 const AUTH_TOKEN_LIFETIME_SECONDS = 8 * 60 * 60;
@@ -74,6 +81,69 @@ const registrationRequestWindows = new Map();
 let databaseConnectionPromise;
 let applicationIndexesReady = false;
 let scheduledDatabaseBackupPromise;
+
+function getApplicationDocumentBucket() {
+  if (!mongoose.connection.db) throw new Error('The database is not connected.');
+  return new mongoose.mongo.GridFSBucket(mongoose.connection.db, {
+    bucketName: APPLICATION_DOCUMENT_BUCKET_NAME,
+  });
+}
+
+function isApplicationDocumentReference(value) {
+  return typeof value === 'string' && value.startsWith(APPLICATION_DOCUMENT_REFERENCE_PREFIX);
+}
+
+function getApplicationDocumentObjectId(reference) {
+  const objectId = reference.slice(APPLICATION_DOCUMENT_REFERENCE_PREFIX.length);
+  if (!/^[a-f\d]{24}$/i.test(objectId)) {
+    throw new Error('The stored application document reference is invalid.');
+  }
+  return new mongoose.Types.ObjectId(objectId);
+}
+
+async function storeApplicationDocument(documentBuffer, applicationId, documentKey) {
+  const bucket = getApplicationDocumentBucket();
+  const uploadStream = bucket.openUploadStream(`${documentKey}.pdf`, {
+    metadata: {
+      applicationId: String(applicationId),
+      documentKey,
+    },
+  });
+  await pipeline(Readable.from([documentBuffer]), uploadStream);
+  return `${APPLICATION_DOCUMENT_REFERENCE_PREFIX}${uploadStream.id.toString()}`;
+}
+
+async function readApplicationDocument(reference) {
+  const bucket = getApplicationDocumentBucket();
+  const chunks = [];
+  for await (const chunk of bucket.openDownloadStream(getApplicationDocumentObjectId(reference))) {
+    chunks.push(Buffer.from(chunk));
+  }
+  return `data:application/pdf;base64,${Buffer.concat(chunks).toString('base64')}`;
+}
+
+async function deleteApplicationDocument(reference) {
+  if (!isApplicationDocumentReference(reference)) return;
+  await getApplicationDocumentBucket().delete(getApplicationDocumentObjectId(reference));
+}
+
+async function hydrateApplicationDocumentReferences(application) {
+  const hydrated = application?.toObject
+    ? application.toObject({ flattenMaps: true })
+    : { ...application };
+  const documents = hydrated.documents instanceof Map
+    ? Object.fromEntries(hydrated.documents)
+    : hydrated.documents;
+  if (!documents || typeof documents !== 'object' || Array.isArray(documents)) return hydrated;
+
+  hydrated.documents = documents;
+  await Promise.all(Object.entries(documents).map(async ([key, value]) => {
+    if (isApplicationDocumentReference(value)) {
+      documents[key] = await readApplicationDocument(value);
+    }
+  }));
+  return hydrated;
+}
 
 const applicationSchema = new mongoose.Schema({
   applicantEmail: { type: String, required: true, index: true },
@@ -817,6 +887,16 @@ app.post('/api/admin/database-restore', requireRoles(['superadmin']), async (req
     const existingNames = new Set(
       (await database.listCollections({}, { nameOnly: true }).toArray()).map(({ name }) => name),
     );
+    const applicationDocumentCollectionNames = new Set([
+      `${APPLICATION_DOCUMENT_BUCKET_NAME}.files`,
+      `${APPLICATION_DOCUMENT_BUCKET_NAME}.chunks`,
+    ]);
+    for (const [name] of entries) {
+      if (applicationDocumentCollectionNames.has(name) && !existingNames.has(name)) {
+        await database.createCollection(name);
+        existingNames.add(name);
+      }
+    }
     const allowedAccountRoles = {
       applicant_accounts: 'applicant',
       admin_accounts: 'admin',
@@ -825,7 +905,9 @@ app.post('/api/admin/database-restore', requireRoles(['superadmin']), async (req
     const restoredCollections = {};
 
     for (const [name, sourceDocuments] of entries) {
-      if (!/^[a-zA-Z0-9_-]+$/.test(name) || name.startsWith('system.') || !existingNames.has(name)) {
+      const isSupportedCollectionName = /^[a-zA-Z0-9_-]+$/.test(name)
+        || applicationDocumentCollectionNames.has(name);
+      if (!isSupportedCollectionName || name.startsWith('system.') || !existingNames.has(name)) {
         return res.status(400).json({ message: `The backup contains an unsupported collection: ${name}.` });
       }
       if (!Array.isArray(sourceDocuments)) {
@@ -1964,6 +2046,8 @@ app.delete('/api/office-holidays/:id', requireRoles(['admin', 'superadmin']), as
 
 app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
   let claimedApplicationId;
+  let applicationCreated = false;
+  const uploadedDocumentReferences = [];
   try {
     const clientSubmissionId = String(req.body.clientSubmissionId || '').trim();
     if (clientSubmissionId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientSubmissionId)) {
@@ -1974,7 +2058,7 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
         applicantEmail: req.user.email,
         clientSubmissionId,
       }).lean();
-      if (existingSubmission) return res.json(existingSubmission);
+      if (existingSubmission) return res.json(await hydrateApplicationDocumentReferences(existingSubmission));
     }
 
     const submittedApplicationData = req.body.applicationData && typeof req.body.applicationData === 'object'
@@ -1989,7 +2073,8 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
       return res.status(400).json({ message: 'Upload a PDF containing the couple photo for the Marriage Banns.' });
     }
     let totalDocumentBytes = 0;
-    for (const document of Object.values(req.body.documents || {})) {
+    const documentBuffers = new Map();
+    for (const [documentKey, document] of Object.entries(req.body.documents || {})) {
       const documentData = getPdfDataFromDataUrl(document);
       if (!documentData) {
         return res.status(400).json({ message: 'Application documents must be valid PDF files only.' });
@@ -2001,6 +2086,7 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
       if (totalDocumentBytes > 50 * 1024 * 1024) {
         return res.status(413).json({ message: 'Application documents together must be 50 MB or smaller.' });
       }
+      documentBuffers.set(documentKey, documentData);
     }
     for (const person of ['groom', 'bride']) {
       const age = getApplicantAgeFromForm(submittedApplicationData, person);
@@ -2023,14 +2109,42 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
           return res.status(400).json({ message: `Upload proof of Philippine citizenship for the ${person}.` });
         }
       }
-      if (submittedApplicationData[`${person}CivilStatus`] === 'Widowed') {
+      const dissolutionMethod = DISSOLUTION_METHOD_BY_CIVIL_STATUS[
+        submittedApplicationData[`${person}CivilStatus`]
+      ];
+      if (dissolutionMethod) {
         submittedApplicationData[`${person}PreviouslyMarried`] = 'Yes';
-        submittedApplicationData[`${person}DissolutionMethod`] = 'Death of spouse';
+        submittedApplicationData[`${person}DissolutionMethod`] = dissolutionMethod;
         submittedApplicationData[`${person}DissolutionMethodOther`] = '';
         const applicantLabel = person === 'groom' ? 'Groom' : 'Bride';
-        if (!req.body.documents?.[`deathCertificate${applicantLabel}`]) {
+        if (!isValidMarriageDissolutionDate(submittedApplicationData, person)) {
+          return res.status(400).json({
+            message: `Enter a valid marriage dissolution date for the ${person}.`,
+          });
+        }
+        const requiredDissolutionLocationFields = [
+          `${person}DissolutionCountry`,
+          `${person}DissolutionProvince`,
+          `${person}DissolutionCity`,
+        ];
+        if (requiredDissolutionLocationFields.some((field) => !String(submittedApplicationData[field] || '').trim())) {
+          return res.status(400).json({
+            message: `Enter the place of ${dissolutionMethod.toLowerCase()} for the ${person}.`,
+          });
+        }
+        if (dissolutionMethod === 'Death of spouse' && !req.body.documents?.[`deathCertificate${applicantLabel}`]) {
           return res.status(400).json({ message: `Upload the death certificate for the ${person}.` });
         }
+        if (['Annulment', 'Divorce'].includes(dissolutionMethod)
+          && !req.body.documents?.[`divorceDecree${applicantLabel}`]) {
+          return res.status(400).json({
+            message: `Upload the court order or judicial decree for the ${person}.`,
+          });
+        }
+      } else {
+        submittedApplicationData[`${person}PreviouslyMarried`] = 'No';
+        submittedApplicationData[`${person}DissolutionMethod`] = '';
+        submittedApplicationData[`${person}DissolutionMethodOther`] = '';
       }
       const fatherStatus = submittedApplicationData[`${person}FatherStatus`];
       const motherStatus = submittedApplicationData[`${person}MotherStatus`];
@@ -2051,21 +2165,6 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
             message: `Provide the nearest of kin / guardian's consent or advice and affidavit for the ${person}.`,
           });
         }
-      }
-      if (submittedApplicationData[`${person}PreviouslyMarried`] === 'Yes'
-        && !isValidMarriageDissolutionDate(submittedApplicationData, person)) {
-        return res.status(400).json({
-          message: `Enter a valid marriage dissolution date for the ${person}.`,
-        });
-      }
-      if (submittedApplicationData[`${person}PreviouslyMarried`] === 'Yes'
-        && submittedApplicationData[`${person}DissolutionMethod`] === 'Other'
-        && (typeof submittedApplicationData[`${person}DissolutionMethodOther`] !== 'string'
-          || !submittedApplicationData[`${person}DissolutionMethodOther`].trim()
-          || submittedApplicationData[`${person}DissolutionMethodOther`].length > 200)) {
-        return res.status(400).json({
-          message: `Describe how the marriage was dissolved for the ${person} (200 characters or fewer).`,
-        });
       }
     }
 
@@ -2161,6 +2260,16 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
     delete applicantFields.secondAppointmentReminderSentAt;
     delete applicantFields.appointmentSlotKey;
     delete applicantFields.appointmentReference;
+    applicantFields.documents = {};
+    for (const [documentKey, documentBuffer] of documentBuffers) {
+      const reference = await storeApplicationDocument(
+        documentBuffer,
+        claimedApplicationId,
+        documentKey,
+      );
+      uploadedDocumentReferences.push(reference);
+      applicantFields.documents[documentKey] = reference;
+    }
     const appointmentReference = await allocateAppointmentReference(preferredAppointmentDate);
     let application;
     for (let lane = 1; lane <= APPOINTMENT_CAPACITY_PER_SLOT; lane += 1) {
@@ -2179,6 +2288,7 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
           paymentAmount: FIXED_PAYMENT_AMOUNT,
           applicationData,
         });
+        applicationCreated = true;
         break;
       } catch (error) {
         if (error.code === 11000 && error.keyPattern?.appointmentSlotKey) continue;
@@ -2191,6 +2301,13 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
         { $unset: { activeApplicationId: 1, activeApplicationClaimedAt: 1 } },
       );
       claimedApplicationId = null;
+      await Promise.all(uploadedDocumentReferences.map(async (reference) => {
+        try {
+          await deleteApplicationDocument(reference);
+        } catch (cleanupError) {
+          console.error('Unable to remove an unclaimed application document:', cleanupError.message);
+        }
+      }));
       return res.status(409).json({ message: 'That appointment time was just fully booked. Choose another time.' });
     }
     await ApplicantAccount.updateOne(
@@ -2204,8 +2321,19 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
       `We received the marriage license application for ${getCoupleNames(application)}. You can follow updates in your WedRings account.`,
       'submitted',
     );
-    res.status(201).json({ ...application.toObject(), notificationDelivery });
+    const applicationResponse = application.toObject({ flattenMaps: true });
+    applicationResponse.documents = req.body.documents || {};
+    res.status(201).json({ ...applicationResponse, notificationDelivery });
   } catch (error) {
+    if (!applicationCreated) {
+      await Promise.all(uploadedDocumentReferences.map(async (reference) => {
+        try {
+          await deleteApplicationDocument(reference);
+        } catch (cleanupError) {
+          console.error('Unable to remove an unclaimed application document:', cleanupError.message);
+        }
+      }));
+    }
     if (claimedApplicationId) {
       await ApplicantAccount.updateOne(
         { _id: req.user.id, activeApplicationId: claimedApplicationId },
@@ -2217,7 +2345,7 @@ app.post('/api/applications', requireRoles(['applicant']), async (req, res) => {
         applicantEmail: req.user.email,
         clientSubmissionId: String(req.body.clientSubmissionId || '').trim(),
       }).lean();
-      if (existingSubmission) return res.json(existingSubmission);
+      if (existingSubmission) return res.json(await hydrateApplicationDocumentReferences(existingSubmission));
     }
     res.status(400).json({ message: 'Unable to save application.', error: error.message });
   }
@@ -2231,8 +2359,11 @@ app.get('/api/applications', requireRoles(['applicant', 'admin', 'superadmin']),
       applicationQuery.select('-documents -paymentReceipt');
     }
     const applications = await applicationQuery.lean();
+    const responseApplications = req.user.role === 'applicant'
+      ? await Promise.all(applications.map(hydrateApplicationDocumentReferences))
+      : applications;
     res.set('Cache-Control', 'no-store');
-    res.json(applications);
+    res.json(responseApplications);
   } catch (error) {
     console.error('Unable to load applications:', error.message);
     res.status(500).json({ message: 'Unable to load applications.', error: error.message });
@@ -2264,6 +2395,7 @@ app.get('/api/applications/returning-applicant', requireRoles(['applicant']), as
     'BirthPlaceCity',
     'BirthPlaceProvince',
     'BirthPlaceCountry',
+    'BirthPlaceZipCode',
     'Gender',
     'Citizenship',
     'CivilStatus',
@@ -2342,7 +2474,7 @@ app.get('/api/applications/:id', requireRoles(['applicant', 'admin', 'superadmin
     }
 
     res.set('Cache-Control', 'no-store');
-    res.json(application);
+    res.json(await hydrateApplicationDocumentReferences(application));
   } catch (error) {
     res.status(400).json({ message: 'Unable to load application.', error: error.message });
   }
@@ -2401,7 +2533,10 @@ app.put('/api/applications/:id/payment-receipt', requireRoles(['applicant']), as
       'paymentReceipt',
     );
     res.set('Cache-Control', 'no-store');
-    res.json({ ...application, notificationDelivery });
+    res.json({
+      ...(await hydrateApplicationDocumentReferences(application)),
+      notificationDelivery,
+    });
   } catch (error) {
     res.status(400).json({ message: 'Unable to save the payment receipt.', error: error.message });
   }
@@ -2504,7 +2639,10 @@ app.put('/api/applications/:id/admin-information', requireRoles(['admin', 'super
     }
 
     const application = await Application.findByIdAndUpdate(
-      req.params.id,
+      {
+        _id: req.params.id,
+        [`documents.${documentKey}`]: previousReference,
+      },
       update,
       { new: true, runValidators: true },
     ).lean();
@@ -2518,7 +2656,7 @@ app.put('/api/applications/:id/admin-information', requireRoles(['admin', 'super
       details: { fields: entries.map(([key]) => key) },
     });
     res.set('Cache-Control', 'no-store');
-    res.json(application);
+    res.json(await hydrateApplicationDocumentReferences(application));
   } catch (error) {
     respondToAdminMutationError(res, error, 'Unable to update applicant information.');
   }
@@ -2578,7 +2716,10 @@ app.put('/api/applications/:id/initial-review', requireRoles(['admin']), async (
       notification.message,
       'initialApplicationReview',
     );
-    res.json({ ...application, notificationDelivery });
+    res.json({
+      ...(await hydrateApplicationDocumentReferences(application)),
+      notificationDelivery,
+    });
   } catch (error) {
     respondToAdminMutationError(res, error, 'Unable to update the initial application review.');
   }
@@ -2661,10 +2802,13 @@ app.put('/api/applications/:id/status', requireRoles(['superadmin']), async (req
         statusNotification.message,
         'applicationStatus',
       );
-      return res.json({ ...application, notificationDelivery });
+      return res.json({
+        ...(await hydrateApplicationDocumentReferences(application)),
+        notificationDelivery,
+      });
     }
 
-    res.json(application);
+    res.json(await hydrateApplicationDocumentReferences(application));
   } catch (error) {
     respondToAdminMutationError(res, error, 'Unable to update application status.');
   }
@@ -3084,16 +3228,21 @@ app.put('/api/applications/:id/documents/:documentKey/review', requireRoles(['ad
           : `${documentName} for ${coupleNames} has been verified by the office. Please check your WedRings account for the remaining application updates.`,
         needsRedo ? `redo-${documentKey}` : `accepted-${documentKey}`,
       );
-      return res.json({ ...application, notificationDelivery });
+      return res.json({
+        ...(await hydrateApplicationDocumentReferences(application)),
+        notificationDelivery,
+      });
     }
 
-    res.json(application);
+    res.json(await hydrateApplicationDocumentReferences(application));
   } catch (error) {
     respondToAdminMutationError(res, error, 'Unable to update document review.');
   }
 });
 
 app.put('/api/applications/:id/documents/:documentKey', requireRoles(['admin', 'superadmin']), async (req, res) => {
+  let replacementReference;
+  let replacementSaved = false;
   try {
     const { documentKey } = req.params;
     const { document } = req.body;
@@ -3118,27 +3267,18 @@ app.put('/api/applications/:id/documents/:documentKey', requireRoles(['admin', '
       return res.status(404).json({ message: 'Document not found in this application.' });
     }
 
-    const updatedApplicationData = existingApplication.toObject({ flattenMaps: true });
-    updatedApplicationData.documents[documentKey] = document;
-    updatedApplicationData.documentReviews = updatedApplicationData.documentReviews || {};
-    updatedApplicationData.documentReviews[documentKey] = 'Accepted';
-    if (updatedApplicationData.documentReviewNotes) {
-      delete updatedApplicationData.documentReviewNotes[documentKey];
-    }
-    if (updatedApplicationData.notificationReads) {
-      delete updatedApplicationData.notificationReads[`redo-${documentKey}`];
-    }
-    if (mongoose.mongo.BSON.calculateObjectSize(updatedApplicationData) > MAX_MONGODB_DOCUMENT_BYTES) {
-      return res.status(413).json({
-        message: 'This application cannot store the replacement document because its complete record would exceed the database size limit. Choose a smaller file.',
-      });
-    }
+    const previousReference = existingApplication.documents.get(documentKey);
+    replacementReference = await storeApplicationDocument(
+      documentBytes,
+      req.params.id,
+      documentKey,
+    );
 
     const application = await Application.findByIdAndUpdate(
       req.params.id,
       {
         $set: {
-          [`documents.${documentKey}`]: document,
+          [`documents.${documentKey}`]: replacementReference,
           [`documentReviews.${documentKey}`]: 'Accepted',
         },
         $unset: {
@@ -3149,7 +3289,25 @@ app.put('/api/applications/:id/documents/:documentKey', requireRoles(['admin', '
       { new: true, runValidators: true },
     ).lean();
 
-    if (!application) return res.status(404).json({ message: 'Application not found.' });
+    if (!application) {
+      try {
+        await deleteApplicationDocument(replacementReference);
+      } catch (cleanupError) {
+        console.error('Unable to remove an unused replacement document:', cleanupError.message);
+      }
+      replacementReference = undefined;
+      return res.status(409).json({
+        message: 'This document changed while it was being replaced. Reload the application and try again.',
+      });
+    }
+    replacementSaved = true;
+    if (isApplicationDocumentReference(previousReference)) {
+      try {
+        await deleteApplicationDocument(previousReference);
+      } catch (cleanupError) {
+        console.error('Unable to remove the replaced application document:', cleanupError.message);
+      }
+    }
 
     await recordAdminAction(req, {
       action: 'document.replaced',
@@ -3160,8 +3318,15 @@ app.put('/api/applications/:id/documents/:documentKey', requireRoles(['admin', '
     });
 
     res.set('Cache-Control', 'no-store');
-    res.json(application);
+    res.json(await hydrateApplicationDocumentReferences(application));
   } catch (error) {
+    if (replacementReference && !replacementSaved) {
+      try {
+        await deleteApplicationDocument(replacementReference);
+      } catch (cleanupError) {
+        console.error('Unable to remove an unclaimed replacement document:', cleanupError.message);
+      }
+    }
     respondToAdminMutationError(res, error, 'Unable to replace the application document.');
   }
 });
@@ -3180,7 +3345,7 @@ app.put('/api/applications/:id/notifications/:notificationKey/read', requireRole
     ).lean();
 
     if (!application) return res.status(404).json({ message: 'Application not found.' });
-    res.json(application);
+    res.json(await hydrateApplicationDocumentReferences(application));
   } catch (error) {
     res.status(400).json({ message: 'Unable to mark notification as read.', error: error.message });
   }

@@ -533,6 +533,19 @@
   margin-top: 10px;
 }
 
+.birth-details-row {
+  align-items: start;
+}
+
+.birth-details-row .field-group {
+  align-content: start;
+  grid-template-rows: auto 42px auto auto;
+}
+
+.birth-details-row .field-group > input {
+  grid-row: 2;
+}
+
 .single-line-field {
   margin-top: 12px;
 }

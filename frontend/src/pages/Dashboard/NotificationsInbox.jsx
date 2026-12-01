@@ -50,9 +50,15 @@ export default function NotificationsInbox() {
 
   const notifications = useMemo(() => getApplicantNotifications(applications), [applications])
   const unreadCount = notifications.filter((notification) => !notification.isRead).length
+  const filterCounts = {
+    All: notifications.length,
+    Unread: unreadCount,
+    Read: notifications.length - unreadCount,
+  }
   const visibleNotifications = notifications.filter((notification) => (
     filter === 'All' || (filter === 'Unread' ? !notification.isRead : notification.isRead)
   ))
+  const hasNoNotifications = notifications.length === 0
 
   function signOut() {
     logout()
@@ -106,12 +112,24 @@ export default function NotificationsInbox() {
 
       <div className="notification-inbox">
         <div className="notification-inbox-heading">
-          <div>
-            <h2>Inbox</h2>
-            <p>{unreadCount} unread {unreadCount === 1 ? 'message' : 'messages'}</p>
+          <div className="notification-inbox-heading-copy">
+            <span className="notification-inbox-eyebrow">Applicant message center</span>
+            <div className="notification-inbox-title-row">
+              <span className="notification-inbox-title-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M4.5 6.75h15v11.5h-15z" />
+                  <path d="m5 7.5 7 5.5 7-5.5M4.75 15h4l1.25 2h4l1.25-2h4" />
+                </svg>
+              </span>
+              <div>
+                <h2>Inbox</h2>
+                <p><strong>{unreadCount}</strong> unread {unreadCount === 1 ? 'message' : 'messages'}</p>
+              </div>
+            </div>
           </div>
-          <button type="button" className="application-view-button" onClick={() => navigate('/applicant/dashboard')}>
-            Back to dashboard
+          <button type="button" className="application-view-button notification-inbox-back" onClick={() => navigate('/applicant/dashboard')}>
+            <span>Back to dashboard</span>
+            <span aria-hidden="true">→</span>
           </button>
         </div>
 
@@ -125,16 +143,46 @@ export default function NotificationsInbox() {
               onClick={() => setFilter(filterOption)}
             >
               {filterOption}
+              <span className="notification-filter-count">{filterCounts[filterOption]}</span>
             </button>
           ))}
         </div>
 
-        {loadStatus === 'loading' && <p role="status">Loading your inbox...</p>}
-        {loadStatus === 'error' && <p className="notification-inbox-error" role="alert">{loadError}</p>}
+        {loadStatus === 'loading' && (
+          <div className="notification-inbox-loading" role="status">
+            <span className="notification-inbox-spinner" aria-hidden="true" />
+            <span>Loading your inbox...</span>
+          </div>
+        )}
+        {loadStatus === 'error' && (
+          <div className="notification-inbox-error" role="alert">
+            <span className="notification-inbox-error-icon" aria-hidden="true">!</span>
+            <div>
+              <strong>We couldn&apos;t load your inbox</strong>
+              <p>{loadError}</p>
+            </div>
+          </div>
+        )}
         {loadStatus === 'ready' && visibleNotifications.length === 0 && (
-          <p className="notification-inbox-empty">
-            {notifications.length === 0 ? 'You have no application updates yet.' : `No ${filter.toLowerCase()} messages.`}
-          </p>
+          <div className={`notification-inbox-empty ${hasNoNotifications ? 'is-new' : 'is-filtered'}`} role="status">
+            <span className="notification-inbox-empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 64 64" fill="none">
+                <path d="M13 18.5h38v29H13z" />
+                <path d="m14 20 18 14 18-14M13.5 40h10l3.5 5h10l3.5-5h10" />
+                <path d="M46 12.5v7" />
+                <circle cx="46" cy="10" r="2" />
+              </svg>
+            </span>
+            <span className="notification-inbox-empty-label">
+              {hasNoNotifications ? 'Your inbox is ready' : `${filter} messages`}
+            </span>
+            <h3>{hasNoNotifications ? 'No updates just yet' : `No ${filter.toLowerCase()} notifications`}</h3>
+            <p>
+              {hasNoNotifications
+                ? 'Application updates and appointment reminders will appear here as soon as they are available.'
+                : 'Try another filter to see more of your application updates.'}
+            </p>
+          </div>
         )}
         {visibleNotifications.length > 0 && (
           <div className="notification-inbox-list">
@@ -147,10 +195,14 @@ export default function NotificationsInbox() {
                 <div className="notification-inbox-copy">
                   <div className="notification-inbox-item-heading">
                     <h3>{notification.title}</h3>
-                    <span>{notification.isRead ? 'Read' : 'Unread'}</span>
+                    <span className={`notification-inbox-read-state ${notification.isRead ? 'is-read' : 'is-unread'}`}>
+                      {notification.isRead ? 'Read' : 'Unread'}
+                    </span>
                   </div>
                   <p>{notification.message}</p>
-                  <small>Application: {[notification.application.groomFullName, notification.application.brideFullName].filter(Boolean).join(' & ') || 'Couple'}</small>
+                  <small className="notification-inbox-application">
+                    Application: {[notification.application.groomFullName, notification.application.brideFullName].filter(Boolean).join(' & ') || 'Couple'}
+                  </small>
                 </div>
                 <button
                   type="button"

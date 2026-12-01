@@ -19,7 +19,12 @@ import { getLocalAppointmentDateError } from '../../appointments/appointmentRule
 import './ApplicantRegistration.css'
 
 const stepLabels = ['Groom Info', 'Bride Info', 'Appointment', 'Payment', 'Review']
-const personStepLabels = ['Name', 'Birth details', 'Residence & contact', 'Marital history', 'Father status & details', 'Mother status & details', 'Person who gave consent/advice', 'Documents']
+const personStepLabels = ['Name', 'Birth details', 'Residence & contact', 'Father status & details', 'Mother status & details', 'Person who gave consent/advice', 'Documents']
+const dissolutionMethodByCivilStatus = {
+  Widowed: 'Death of spouse',
+  Annulled: 'Annulment',
+  Divorced: 'Divorce',
+}
 const MAX_DOCUMENT_FILE_BYTES = 20 * 1024 * 1024
 const MAX_TOTAL_DOCUMENT_BYTES = 50 * 1024 * 1024
 const FIXED_PAYMENT_METHOD = 'Over the counter (Cash)'
@@ -37,6 +42,7 @@ const RETURNING_APPLICANT_FIELDS = [
   'BirthPlaceCity',
   'BirthPlaceProvince',
   'BirthPlaceCountry',
+  'BirthPlaceZipCode',
   'Gender',
   'Citizenship',
   'CivilStatus',
@@ -67,6 +73,10 @@ function getDataUrlSize(dataUrl) {
 function areBothParentsDeceased(form, applicant) {
   return form[`${applicant}FatherStatus`] === 'Deceased'
     && form[`${applicant}MotherStatus`] === 'Deceased'
+}
+
+function getDissolutionMethod(civilStatus) {
+  return dissolutionMethodByCivilStatus[civilStatus] || ''
 }
 
 function readFileAsDataUrl(file) {
@@ -164,7 +174,7 @@ const marriageBannsPhotoFields = [
 function getApplicantDocumentFields(form, applicant) {
   const applicantLabel = applicant === 'groom' ? 'Groom' : 'Bride'
   const fields = []
-  const dissolutionMethod = (form[`${applicant}DissolutionMethod`] || '').toLowerCase()
+  const dissolutionMethod = getDissolutionMethod(form[`${applicant}CivilStatus`]).toLowerCase()
   const civilStatus = (form[`${applicant}CivilStatus`] || '').toLowerCase()
   const citizenship = (form[`${applicant}Citizenship`] || '').trim().toLowerCase()
   const residenceCountry = (form[`${applicant}ResidenceCountry`] || '').trim().toLowerCase()
@@ -249,6 +259,7 @@ const initialForm = {
   groomBirthPlaceCity: '',
   groomBirthPlaceProvince: '',
   groomBirthPlaceCountry: '',
+  groomBirthPlaceZipCode: '',
   groomGender: 'Male',
   groomCitizenship: '',
   groomResidenceHouseNo: '',
@@ -328,6 +339,7 @@ const initialForm = {
   brideBirthPlaceCity: '',
   brideBirthPlaceProvince: '',
   brideBirthPlaceCountry: '',
+  brideBirthPlaceZipCode: '',
   brideGender: 'Female',
   brideCitizenship: '',
   brideResidenceHouseNo: '',
@@ -647,12 +659,12 @@ export default function ApplicantRegistration() {
         ? 'Nearest of Kin / Guardian Who Gave Advice'
         : 'Person Who Gave Parental Advice'
       : 'Person Who Gave Consent or Advice'
-  const displayedPersonStep = skipsAdvisorStep && personStep > 7 ? personStep - 1 : personStep
+  const displayedPersonStep = skipsAdvisorStep && personStep > 6 ? personStep - 1 : personStep
   const personStepCount = skipsAdvisorStep ? personStepLabels.length - 1 : personStepLabels.length
   const progressLabel = isPersonInformationStep ? `Step ${displayedPersonStep} of ${personStepCount}` : `Step ${step} of ${stepLabels.length}`
-  const nextPersonStep = personStep === 6 && skipsAdvisorStep ? 8 : personStep + 1
-  const currentPersonStepLabel = personStep === 7 ? advisorStepTitle : personStepLabels[personStep - 1]
-  const nextPersonStepLabel = nextPersonStep === 7 ? advisorStepTitle : personStepLabels[nextPersonStep - 1]
+  const nextPersonStep = personStep === 5 && skipsAdvisorStep ? 7 : personStep + 1
+  const currentPersonStepLabel = personStep === 6 ? advisorStepTitle : personStepLabels[personStep - 1]
+  const nextPersonStepLabel = nextPersonStep === 6 ? advisorStepTitle : personStepLabels[nextPersonStep - 1]
   const groomDocumentFields = getApplicantDocumentFields(form, 'groom')
   const brideDocumentFields = getApplicantDocumentFields(form, 'bride')
   const personDocumentFields = person === 'groom' ? groomDocumentFields : brideDocumentFields
@@ -678,7 +690,10 @@ export default function ApplicantRegistration() {
 
         setForm({ ...initialForm, ...draft.form })
         setStep(Number.isInteger(draft.step) && draft.step >= 1 && draft.step <= 5 ? draft.step : 1)
-        setPersonStep(Number.isInteger(draft.personStep) && draft.personStep >= 1 && draft.personStep <= 8 ? draft.personStep : 1)
+        const savedPersonStep = Number.isInteger(draft.personStep) ? draft.personStep : 1
+        setPersonStep(savedPersonStep >= 1 && savedPersonStep <= 8
+          ? Math.min(savedPersonStep > 3 ? savedPersonStep - 1 : savedPersonStep, personStepLabels.length)
+          : 1)
         setDocuments(draft.documents || {})
         setCustomDropdownFields(draft.customDropdownFields || {})
       })
@@ -958,8 +973,7 @@ export default function ApplicantRegistration() {
     const changedCivilStatus = /^(groom|bride)CivilStatus$/.exec(field)
     const changedParentStatus = /^(groom|bride)(Father|Mother)Status$/.exec(field)
     const dissolutionFields = ['DissolutionMethod', 'DissolutionMethodOther', 'DissolutionPlace', 'DissolutionDate', 'DissolutionCity', 'DissolutionProvince', 'DissolutionCountry', 'DissolutionDay', 'DissolutionMonth', 'DissolutionYear']
-    const shouldResetDissolutionFields = changedCivilStatus
-      && (value === 'Widowed' || form[field] === 'Widowed')
+    const shouldResetDissolutionFields = changedCivilStatus && value !== form[field]
     const dissolutionFieldsToClear = shouldResetDissolutionFields
       ? dissolutionFields.map((suffix) => `${changedCivilStatus[1]}${suffix}`)
       : []
@@ -996,7 +1010,13 @@ export default function ApplicantRegistration() {
       }
       if (changedCitizenship) {
         const civilStatusField = `${changedCitizenship[1]}CivilStatus`
-        if (!isValidCivilStatus(current[civilStatusField], value)) nextForm[civilStatusField] = ''
+        if (!isValidCivilStatus(current[civilStatusField], value)) {
+          nextForm[civilStatusField] = ''
+          nextForm[`${changedCitizenship[1]}PreviouslyMarried`] = ''
+          dissolutionFields.forEach((suffix) => {
+            nextForm[`${changedCitizenship[1]}${suffix}`] = ''
+          })
+        }
       }
       if (changedCivilStatus) {
         const applicant = changedCivilStatus[1]
@@ -1005,12 +1025,9 @@ export default function ApplicantRegistration() {
             nextForm[dissolutionField] = ''
           })
         }
-        if (value === 'Widowed') {
-          nextForm[`${applicant}PreviouslyMarried`] = 'Yes'
-          nextForm[`${applicant}DissolutionMethod`] = 'Death of spouse'
-        } else if (current[field] === 'Widowed') {
-          nextForm[`${applicant}PreviouslyMarried`] = ''
-        }
+        nextForm[`${applicant}PreviouslyMarried`] = value === 'Single' ? 'No' : value ? 'Yes' : ''
+        nextForm[`${applicant}DissolutionMethod`] = getDissolutionMethod(value)
+        nextForm[`${applicant}DissolutionMethodOther`] = ''
       }
       parentDetailsToClear.forEach((parentField) => {
         nextForm[parentField] = ''
@@ -1170,7 +1187,7 @@ export default function ApplicantRegistration() {
         ...currentLookups,
         [field]: {
           status: 'filled',
-          message: `Municipality filled: ${candidates[0].city}.`,
+          message: '',
           candidates,
         },
       }))
@@ -1506,7 +1523,7 @@ export default function ApplicantRegistration() {
   function prevStep() {
     if (step === 1) {
       if (personStep > 1) {
-        setPersonStep((current) => current - 1)
+        setPersonStep((current) => skipsAdvisorStep && current === 7 ? 5 : current - 1)
       }
       return
     }
@@ -1524,7 +1541,7 @@ export default function ApplicantRegistration() {
     }
 
     if (isPersonInformationStep && personStep > 1) {
-      setPersonStep((current) => skipsAdvisorStep && current === 8 ? 6 : current - 1)
+      setPersonStep((current) => skipsAdvisorStep && current === 7 ? 5 : current - 1)
       return
     }
 
@@ -1556,6 +1573,7 @@ export default function ApplicantRegistration() {
     if (currentPersonStep === 3) {
       const mobile = (form[`${prefix}Mobile`] || '').replace(/\D/g, '')
       const email = (form[`${prefix}Email`] || '').trim()
+      const civilStatus = form[`${prefix}CivilStatus`]
 
       if (!form[`${prefix}CivilStatus`]) errors[`${prefix}CivilStatus`] = 'Select a civil status.'
       if (!/^09\d{9}$/.test(mobile)) errors[`${prefix}Mobile`] = 'Enter an 11-digit mobile number starting with 09.'
@@ -1563,27 +1581,17 @@ export default function ApplicantRegistration() {
         errors[`${prefix}Email`] = 'Enter a valid email address or N/A if unavailable.'
       }
       validateLocationFields(errors, form, `${prefix}Residence`, true)
-    }
-
-    const isWidowed = form[`${prefix}CivilStatus`] === 'Widowed'
-    if (currentPersonStep === 4 && (isWidowed || form[`${prefix}PreviouslyMarried`] === 'Yes')) {
-      if (!isWidowed && form[`${prefix}DissolutionMethod`] === 'Other'
-        && !String(form[`${prefix}DissolutionMethodOther`] || '').trim()) {
-        errors[`${prefix}DissolutionMethodOther`] = 'Describe how the marriage was dissolved.'
-      }
-      validateLocationFields(errors, form, `${prefix}Dissolution`, true)
-      const dissolutionDate = getDissolutionDateInputValue(prefix)
-      if (!isValidPastOrPresentDate(dissolutionDate)) {
-        errors[`${prefix}DissolutionDate`] = 'Enter a valid date that is not in the future.'
+      if (civilStatus && civilStatus !== 'Single') {
+        validateLocationFields(errors, form, `${prefix}Dissolution`, true)
+        const dissolutionDate = getDissolutionDateInputValue(prefix)
+        if (!isValidPastOrPresentDate(dissolutionDate)) {
+          errors[`${prefix}DissolutionDate`] = 'Enter a valid date that is not in the future.'
+        }
       }
     }
 
-    if (currentPersonStep === 4 && !isWidowed && !form[`${prefix}PreviouslyMarried`]) {
-      errors[`${prefix}PreviouslyMarried`] = 'Select Yes or No to continue.'
-    }
-
-    if (currentPersonStep === 5 || currentPersonStep === 6) {
-      const relative = currentPersonStep === 5 ? 'Father' : 'Mother'
+    if (currentPersonStep === 4 || currentPersonStep === 5) {
+      const relative = currentPersonStep === 4 ? 'Father' : 'Mother'
       const statusField = `${prefix}${relative}Status`
       if (!['Alive', 'Deceased'].includes(form[statusField])) {
         errors[statusField] = `Select whether the ${relative.toLowerCase()} is alive or deceased.`
@@ -1593,7 +1601,7 @@ export default function ApplicantRegistration() {
       }
     }
 
-    if (currentPersonStep === 7) {
+    if (currentPersonStep === 6) {
       const age = getAgeFromDob(prefix)
       const requiresAdvisorInfo = getParentalRequirement(age) !== null
       validateLocationFields(errors, form, `${prefix}AdvisorResidence`, requiresAdvisorInfo)
@@ -1615,7 +1623,7 @@ export default function ApplicantRegistration() {
       }
     }
 
-    if (currentPersonStep === 8) {
+    if (currentPersonStep === 7) {
       personDocumentFields.forEach(({ key, label }) => {
         const document = documents[key]
         if (label.endsWith('*') && !document) {
@@ -1722,10 +1730,10 @@ export default function ApplicantRegistration() {
 
     const submittedForm = {
       ...form,
-      groomPreviouslyMarried: form.groomCivilStatus === 'Widowed' ? 'Yes' : form.groomPreviouslyMarried,
-      groomDissolutionMethod: form.groomCivilStatus === 'Widowed' ? 'Death of spouse' : form.groomDissolutionMethod,
-      bridePreviouslyMarried: form.brideCivilStatus === 'Widowed' ? 'Yes' : form.bridePreviouslyMarried,
-      brideDissolutionMethod: form.brideCivilStatus === 'Widowed' ? 'Death of spouse' : form.brideDissolutionMethod,
+      groomPreviouslyMarried: form.groomCivilStatus === 'Single' ? 'No' : 'Yes',
+      groomDissolutionMethod: getDissolutionMethod(form.groomCivilStatus),
+      bridePreviouslyMarried: form.brideCivilStatus === 'Single' ? 'No' : 'Yes',
+      brideDissolutionMethod: getDissolutionMethod(form.brideCivilStatus),
       paymentMethod: FIXED_PAYMENT_METHOD,
       paymentAmount: FIXED_PAYMENT_AMOUNT,
       preferredAppointmentDate: form.appointmentDate,
@@ -1850,7 +1858,20 @@ export default function ApplicantRegistration() {
     const religionField = `${person}Religion`
     const civilStatusField = `${person}CivilStatus`
     const civilStatusOptions = getCivilStatusOptions(form[citizenshipField])
-    const isWidowed = form[civilStatusField] === 'Widowed'
+    const civilStatus = form[civilStatusField]
+    const isWidowed = civilStatus === 'Widowed'
+    const hasPreviousMarriage = Boolean(civilStatus && civilStatus !== 'Single')
+    const dissolutionMethod = getDissolutionMethod(civilStatus)
+    const dissolutionPlaceLabel = isWidowed
+      ? 'Place of Death'
+      : civilStatus === 'Divorced'
+        ? 'Place of Divorce'
+        : 'Place of Annulment'
+    const dissolutionDateLabel = isWidowed
+      ? 'Date of Death'
+      : civilStatus === 'Divorced'
+        ? 'Date of Divorce'
+        : 'Date of Annulment'
     const mobileField = `${person}Mobile`
     const emailField = `${person}Email`
     const renderLabeledRelativeField = (fieldSuffix, label) => {
@@ -1859,9 +1880,13 @@ export default function ApplicantRegistration() {
         Citizenship: 'citizenship',
         Country: 'country',
         Province: 'province',
+        'Province / Region': 'province',
         'City/Municipality': 'city',
         Barangay: 'barangay',
       }[label]
+      const addressPrefix = field.slice(0, -'ZipCode'.length)
+      const usesPhilippinePostalCode = !form[`${addressPrefix}Country`]
+        || form[`${addressPrefix}Country`] === 'Philippines'
 
       return (
         <div key={fieldSuffix}>
@@ -1874,13 +1899,23 @@ export default function ApplicantRegistration() {
                   <input
                     id={field}
                     value={form[field] ?? ''}
-                    onChange={(event) => handlePostalCodeChange(field, event.target.value)}
-                    placeholder="4-digit Philippine ZIP code"
-                    inputMode="numeric"
-                    pattern="[0-9]{4}"
-                    maxLength={4}
+                    onChange={(event) => {
+                      if (usesPhilippinePostalCode) {
+                        handlePostalCodeChange(field, event.target.value)
+                        return
+                      }
+                      setPostalCodeLookups((currentLookups) => ({
+                        ...currentLookups,
+                        [field]: { status: 'idle', message: '', candidates: [] },
+                      }))
+                      updateField(field, event.target.value.slice(0, 20))
+                    }}
+                    placeholder={usesPhilippinePostalCode ? '4-digit Philippine ZIP code' : 'Postal / ZIP code'}
+                    inputMode={usesPhilippinePostalCode ? 'numeric' : 'text'}
+                    pattern={usesPhilippinePostalCode ? '[0-9]{4}' : undefined}
+                    maxLength={usesPhilippinePostalCode ? 4 : 20}
                     autoComplete="postal-code"
-                    aria-describedby={`${field}-lookup`}
+                    aria-describedby={postalCodeLookups[field]?.message ? `${field}-lookup` : undefined}
                   />
                   {postalCodeLookups[field]?.message && (
                     <span
@@ -1903,7 +1938,7 @@ export default function ApplicantRegistration() {
                           ...currentLookups,
                           [field]: {
                             status: 'filled',
-                            message: `Municipality filled: ${candidate.city}.`,
+                            message: '',
                             candidates: postalCodeLookups[field].candidates,
                           },
                         }))
@@ -2004,7 +2039,7 @@ export default function ApplicantRegistration() {
               </div>
             </div>
 
-            <div className="form-grid two-col compact-row">
+            <div className="form-grid two-col compact-row birth-details-row">
               <div className="field-group">
                 <label>Suffix</label>
                 <select
@@ -2071,9 +2106,10 @@ export default function ApplicantRegistration() {
               </div>
             </div>
 
-            <div className="form-grid three-col">
+            <div className="form-grid four-col">
               {renderDropdownField(birthCountryField, 'Country', 'country')}
-              {renderDropdownField(birthProvinceField, 'Province', 'province')}
+              {renderLabeledRelativeField('BirthPlaceZipCode', 'Zip Code')}
+              {renderDropdownField(birthProvinceField, 'Province / Region', 'province')}
               {renderDropdownField(birthCityField, 'City/Municipality', 'city')}
             </div>
             </>}
@@ -2091,6 +2127,35 @@ export default function ApplicantRegistration() {
                 <FieldError message={validationErrors[civilStatusField]} />
               </div>
             </div>
+
+            {hasPreviousMarriage && (
+              <div className="formal-box marital-history-inline">
+                <div className="formal-box-title">Previous Marriage Details</div>
+                <p className="section-subtitle">
+                  The dissolution method is set automatically to {dissolutionMethod} based on your civil status.
+                </p>
+                <div className="form-grid three-col">
+                  {renderDropdownField(`${person}DissolutionCountry`, dissolutionPlaceLabel, 'country')}
+                  {renderDropdownField(`${person}DissolutionProvince`, 'Province / Region', 'province')}
+                  {renderDropdownField(`${person}DissolutionCity`, 'City/Municipality', 'city')}
+                </div>
+                <div className="field-group" style={{ marginTop: '12px' }}>
+                  <label htmlFor={`${person}-dissolution-date`}>{dissolutionDateLabel} *</label>
+                  <input
+                    id={`${person}-dissolution-date`}
+                    type="date"
+                    value={getDissolutionDateInputValue(person)}
+                    max={getLocalDateInputValue()}
+                    required
+                    onChange={(event) => updateDissolutionDate(person, event.target.value)}
+                  />
+                  <FieldError message={validationErrors[`${person}DissolutionDate`]} />
+                </div>
+                <p className="section-subtitle">
+                  Upload the required supporting document in the Documents step.
+                </p>
+              </div>
+            )}
 
             {['naturalized filipino', 'dual citizen'].includes(String(form[citizenshipField] || '').trim().toLowerCase()) && (
               <p className="section-subtitle" role="note">
@@ -2114,9 +2179,9 @@ export default function ApplicantRegistration() {
 
             <div className="form-grid three-col">
               {renderDropdownField(residenceCountryField, 'Country', 'country')}
-              {renderDropdownField(residenceProvinceField, 'Province', 'province')}
-              {renderDropdownField(residenceCityField, 'City/Municipality', 'city')}
               {renderLabeledRelativeField('ResidenceZipCode', 'Zip Code')}
+              {renderDropdownField(residenceProvinceField, 'Province / Region', 'province')}
+              {renderDropdownField(residenceCityField, 'City/Municipality', 'city')}
 
               <div className="field-group">
                 <label>House Number</label>
@@ -2159,90 +2224,6 @@ export default function ApplicantRegistration() {
           </div>
 
           {personStep === 4 && <>
-          <div className="formal-box">
-            <div className="formal-box-title">{isWidowed ? 'Deceased Spouse Details' : 'Previously Married?'}</div>
-            {isWidowed ? (
-              <p className="section-subtitle">Widowed status automatically records a previous marriage and death of spouse.</p>
-            ) : (
-              <div className="field-group">
-                <label>Were you previously married? *</label>
-                <div className="yes-no-toggle" role="radiogroup" aria-label="Were you previously married?" aria-invalid={Boolean(validationErrors[`${person}PreviouslyMarried`])}>
-                  {['Yes', 'No'].map((answer) => (
-                    <label key={answer} className={`yes-no-option ${form[`${person}PreviouslyMarried`] === answer ? 'selected' : ''}`}>
-                      <input
-                        type="radio"
-                        name={`${person}PreviouslyMarried`}
-                        value={answer}
-                        checked={form[`${person}PreviouslyMarried`] === answer}
-                        onChange={() => updateField(`${person}PreviouslyMarried`, answer)}
-                      />
-                      <span>{answer}</span>
-                    </label>
-                  ))}
-                </div>
-                <FieldError message={validationErrors[`${person}PreviouslyMarried`]} />
-              </div>
-            )}
-
-            {(isWidowed || form[`${person}PreviouslyMarried`] === 'Yes') && (
-              <>
-                {!isWidowed && (
-                  <div className="field-group single-line-field" style={{ marginTop: '16px' }}>
-                    <label>How was the marriage dissolved?</label>
-                    <select
-                      value={form[`${person}DissolutionMethod`] ?? ''}
-                      onChange={(event) => updateField(`${person}DissolutionMethod`, event.target.value)}
-                    >
-                      <option value="">Select</option>
-                      <option value="Death of spouse">Death of spouse</option>
-                      <option value="Divorce">Divorce</option>
-                      <option value="Annulment">Annulment</option>
-                      <option value="Legal separation">Legal separation</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </div>
-                )}
-
-                {!isWidowed && form[`${person}DissolutionMethod`] === 'Other' && (
-                  <div className="field-group single-line-field" style={{ marginTop: '12px' }}>
-                    <label htmlFor={`${person}-dissolution-method-other`}>Please specify</label>
-                    <input
-                      id={`${person}-dissolution-method-other`}
-                      value={form[`${person}DissolutionMethodOther`] ?? ''}
-                      onChange={(event) => updateField(`${person}DissolutionMethodOther`, event.target.value)}
-                      placeholder="Describe how it was dissolved"
-                      maxLength={200}
-                      required
-                      aria-invalid={Boolean(validationErrors[`${person}DissolutionMethodOther`])}
-                    />
-                    <FieldError message={validationErrors[`${person}DissolutionMethodOther`]} />
-                  </div>
-                )}
-
-                <div className="form-grid three-col" style={{ marginTop: '12px' }}>
-                  {renderDropdownField(`${person}DissolutionCountry`, isWidowed ? 'Place of Death' : 'Country', 'country')}
-                  {renderDropdownField(`${person}DissolutionProvince`, 'Province', 'province')}
-                  {renderDropdownField(`${person}DissolutionCity`, 'City/Municipality', 'city')}
-                </div>
-
-                <div className="field-group" style={{ marginTop: '12px' }}>
-                  <label htmlFor={`${person}-dissolution-date`}>{isWidowed ? 'Date of Death' : 'Date the marriage was dissolved'}</label>
-                  <input
-                    id={`${person}-dissolution-date`}
-                    type="date"
-                    value={getDissolutionDateInputValue(person)}
-                    max={getLocalDateInputValue()}
-                    required
-                    onChange={(event) => updateDissolutionDate(person, event.target.value)}
-                  />
-                  <FieldError message={validationErrors[`${person}DissolutionDate`]} />
-                </div>
-              </>
-            )}
-          </div>
-          </>}
-
-          {personStep === 5 && <>
             <div className="formal-box">
               {renderParentStatusField('Father')}
               {form[`${person}FatherStatus`] === 'Alive' && <>
@@ -2259,13 +2240,11 @@ export default function ApplicantRegistration() {
 
               <div className="field-group single-line-field" style={{ marginTop: '12px' }}>
                 <label className="family-section-label">Residence</label>
-                <div className="form-grid two-col" style={{ marginTop: '8px' }}>
-                  {renderLabeledRelativeField('FatherResidenceCountry', 'Country')}
-                  {renderLabeledRelativeField('FatherResidenceProvince', 'Province')}
-                </div>
                 <div className="form-grid three-col" style={{ marginTop: '8px' }}>
-                  {renderLabeledRelativeField('FatherResidenceCity', 'City/Municipality')}
+                  {renderLabeledRelativeField('FatherResidenceCountry', 'Country')}
                   {renderLabeledRelativeField('FatherResidenceZipCode', 'Zip Code')}
+                  {renderLabeledRelativeField('FatherResidenceProvince', 'Province / Region')}
+                  {renderLabeledRelativeField('FatherResidenceCity', 'City/Municipality')}
                   {renderLabeledRelativeField('FatherResidenceHouseNo', 'House No.')}
                   {renderLabeledRelativeField('FatherResidenceBarangay', 'Barangay')}
                 </div>
@@ -2277,7 +2256,7 @@ export default function ApplicantRegistration() {
             </div>
           </>}
 
-          {personStep === 6 && <>
+          {personStep === 5 && <>
             <div className="formal-box">
               {renderParentStatusField('Mother')}
               {form[`${person}MotherStatus`] === 'Alive' && <>
@@ -2295,13 +2274,11 @@ export default function ApplicantRegistration() {
 
               <div className="field-group single-line-field" style={{ marginTop: '12px' }}>
                 <label className="family-section-label">Residence</label>
-                <div className="form-grid two-col" style={{ marginTop: '8px' }}>
-                  {renderLabeledRelativeField('MotherResidenceCountry', 'Country')}
-                  {renderLabeledRelativeField('MotherResidenceProvince', 'Province')}
-                </div>
                 <div className="form-grid three-col" style={{ marginTop: '8px' }}>
-                  {renderLabeledRelativeField('MotherResidenceCity', 'City/Municipality')}
+                  {renderLabeledRelativeField('MotherResidenceCountry', 'Country')}
                   {renderLabeledRelativeField('MotherResidenceZipCode', 'Zip Code')}
+                  {renderLabeledRelativeField('MotherResidenceProvince', 'Province / Region')}
+                  {renderLabeledRelativeField('MotherResidenceCity', 'City/Municipality')}
                   {renderLabeledRelativeField('MotherResidenceHouseNo', 'House No.')}
                   {renderLabeledRelativeField('MotherResidenceBarangay', 'Barangay')}
                 </div>
@@ -2313,7 +2290,7 @@ export default function ApplicantRegistration() {
             </div>
           </>}
 
-          {personStep === 7 && <>
+          {personStep === 6 && <>
             <div className="formal-box">
               <div className="formal-box-title">{advisorStepTitle}</div>
               {bothParentsDeceased && (
@@ -2346,13 +2323,11 @@ export default function ApplicantRegistration() {
 
               <div className="field-group single-line-field" style={{ marginTop: '12px' }}>
                 <label className="family-section-label">Residence</label>
-                <div className="form-grid two-col" style={{ marginTop: '8px' }}>
-                  {renderLabeledRelativeField('AdvisorResidenceCountry', 'Country')}
-                  {renderLabeledRelativeField('AdvisorResidenceProvince', 'Province')}
-                </div>
                 <div className="form-grid three-col" style={{ marginTop: '8px' }}>
-                  {renderLabeledRelativeField('AdvisorResidenceCity', 'City/Municipality')}
+                  {renderLabeledRelativeField('AdvisorResidenceCountry', 'Country')}
                   {renderLabeledRelativeField('AdvisorResidenceZipCode', 'Zip Code')}
+                  {renderLabeledRelativeField('AdvisorResidenceProvince', 'Province / Region')}
+                  {renderLabeledRelativeField('AdvisorResidenceCity', 'City/Municipality')}
                   {renderLabeledRelativeField('AdvisorResidenceHouseNo', 'House No.')}
                   {renderLabeledRelativeField('AdvisorResidenceBarangay', 'Barangay')}
                 </div>
@@ -2363,7 +2338,7 @@ export default function ApplicantRegistration() {
             </div>
             </>}
 
-            {personStep === 8 && (
+            {personStep === 7 && (
               <>
                 <p className="section-subtitle">
                   Upload this applicant’s documents. Applicants age 18 to 20 must attach parental consent. Applicants age 21 to 24 must attach parental advice. If both parents are deceased, upload the nearest of kin / guardian’s consent or advice and affidavit. Applicants age 25 and older do not need parent-related documents.
@@ -2520,6 +2495,7 @@ export default function ApplicantRegistration() {
       const placeOfBirth = [
         form[`${person}BirthPlaceCity`],
         form[`${person}BirthPlaceProvince`],
+        form[`${person}BirthPlaceZipCode`],
         form[`${person}BirthPlaceCountry`],
       ].filter(Boolean).join(', ')
       const residence = [
