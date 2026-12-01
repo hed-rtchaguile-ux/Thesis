@@ -4,17 +4,19 @@ import { apiFetch, useAuth } from '../auth'
 
 const actionLabels = {
   'application.information.updated': 'Applicant information updated',
+  'application.initial-review.updated': 'Initial application review updated',
   'application.status.updated': 'Application status updated',
   'appointment.first.approved': 'First counseling approved',
   'appointment.second.updated': 'Second appointment updated',
   'document.review.updated': 'Document review updated',
   'document.replaced': 'Application document replaced',
   'license.release-date.updated': 'License release date updated',
+  'database.backup.created': 'Database backup created',
   'database.backup.downloaded': 'Database backup downloaded',
   'database.backup.restored': 'Database backup restored',
+  'staff.account.created': 'Regular Admin account created',
+  'staff.account.access-updated': 'Regular Admin access updated',
 }
-const MAX_DATABASE_BACKUP_BYTES = 100 * 1024 * 1024
-
 function formatAuditDetails(details = {}) {
   return Object.entries(details)
     .map(([key, value]) => {
@@ -34,7 +36,7 @@ function getAuditDateKey(value) {
   return `${year}-${month}-${day}`
 }
 
-export default function AdminAccountMenu({ basePath, displayName }) {
+export default function AdminAccountMenu({ basePath, displayName, canViewAuditLogs = false }) {
   const { logout } = useAuth()
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -47,9 +49,6 @@ export default function AdminAccountMenu({ basePath, displayName }) {
   const [auditRoleFilter, setAuditRoleFilter] = useState('')
   const [auditFromDate, setAuditFromDate] = useState('')
   const [auditToDate, setAuditToDate] = useState('')
-  const [auditActionLoading, setAuditActionLoading] = useState(false)
-  const [auditActionError, setAuditActionError] = useState('')
-  const [auditActionMessage, setAuditActionMessage] = useState('')
   const initials = displayName.split(' ').map((part) => part[0]).join('').slice(0, 2).toUpperCase()
   const auditActions = [...new Set(auditLogs.map((entry) => entry.action).filter(Boolean))].sort()
   const normalizedAuditSearch = auditSearch.trim().toLowerCase()
@@ -79,8 +78,6 @@ export default function AdminAccountMenu({ basePath, displayName }) {
     setAuditOpen(true)
     setAuditLoading(true)
     setAuditError('')
-    setAuditActionError('')
-    setAuditActionMessage('')
     try {
       const response = await apiFetch('/api/admin/audit-logs')
       const result = await response.json()
@@ -91,70 +88,6 @@ export default function AdminAccountMenu({ basePath, displayName }) {
       setAuditError(error.message || 'Unable to load audit history.')
     } finally {
       setAuditLoading(false)
-    }
-  }
-
-  async function downloadBackup() {
-    setAuditActionLoading(true)
-    setAuditActionError('')
-    setAuditActionMessage('')
-    try {
-      const response = await apiFetch('/api/admin/database-backup')
-      if (!response.ok) {
-        const result = await response.json().catch(() => ({}))
-        throw new Error(result.message || 'Unable to download the database backup.')
-      }
-
-      const backupFile = await response.blob()
-      if (!backupFile.size) throw new Error('The database backup file is empty.')
-      const filename = response.headers.get('Content-Disposition')?.match(/filename="?([^";]+)"?/i)?.[1]
-        || 'wedrings-database-backup.json'
-      const downloadUrl = window.URL.createObjectURL(backupFile)
-      const link = document.createElement('a')
-      link.href = downloadUrl
-      link.download = filename
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      window.setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1000)
-      setAuditActionMessage('Database backup downloaded.')
-    } catch (error) {
-      setAuditActionError(error.message || 'Unable to download the database backup.')
-    } finally {
-      setAuditActionLoading(false)
-    }
-  }
-
-  async function restoreBackup(event) {
-    const backupFile = event.target.files?.[0]
-    event.target.value = ''
-    if (!backupFile) return
-
-    setAuditActionLoading(true)
-    setAuditActionError('')
-    setAuditActionMessage('')
-    try {
-      if (backupFile.size > MAX_DATABASE_BACKUP_BYTES) {
-        throw new Error('Database backup files must be 100 MB or smaller.')
-      }
-      const backupText = await backupFile.text()
-      const confirmed = window.confirm(
-        `Restore "${backupFile.name}"? This replaces data in the collections included in the backup. Newer records may be lost. Account passwords are not stored in backups and will be preserved for matching existing accounts.`,
-      )
-      if (!confirmed) return
-
-      const response = await apiFetch('/api/admin/database-restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: backupText,
-      })
-      const result = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(result.message || 'Unable to restore the database backup.')
-      setAuditActionMessage(`Database restored successfully (${result.recordCount} records). Reload the page to refresh the dashboard and audit history.`)
-    } catch (error) {
-      setAuditActionError(error.message || 'Unable to restore the database backup.')
-    } finally {
-      setAuditActionLoading(false)
     }
   }
 
@@ -186,7 +119,7 @@ export default function AdminAccountMenu({ basePath, displayName }) {
               setMenuOpen(false)
               navigate(`${basePath}/profile`)
             }}>Profile</button>
-            <button type="button" className="dropdown-item" role="menuitem" onClick={openAuditLog}>Audit log</button>
+            {canViewAuditLogs && <button type="button" className="dropdown-item" role="menuitem" onClick={openAuditLog}>Staff audit log</button>}
             <button type="button" className="dropdown-item danger" role="menuitem" onClick={signOut}>Logout</button>
           </div>
         )}
@@ -203,26 +136,6 @@ export default function AdminAccountMenu({ basePath, displayName }) {
                 <p className="admin-audit-description">Latest 200 administrator actions.</p>
               </div>
               <button type="button" className="review-modal-close" aria-label="Close audit log" onClick={() => setAuditOpen(false)}>×</button>
-            </div>
-            <div className="admin-audit-actions">
-              <p>Restore replaces data in the collections included in the backup. Account passwords are excluded and preserved for matching existing accounts.</p>
-              <div className="admin-audit-action-buttons">
-                <button type="button" className="admin-audit-action-button" onClick={downloadBackup} disabled={auditActionLoading}>
-                  {auditActionLoading ? 'Working...' : 'Backup database'}
-                </button>
-                <label className={`admin-audit-action-button restore${auditActionLoading ? ' disabled' : ''}`}>
-                  Restore database
-                  <input
-                    type="file"
-                    accept=".json,application/json"
-                    aria-label="Select database backup to restore"
-                    disabled={auditActionLoading}
-                    onChange={restoreBackup}
-                  />
-                </label>
-              </div>
-              {auditActionError && <p className="admin-audit-action-feedback error" role="alert">{auditActionError}</p>}
-              {auditActionMessage && <p className="admin-audit-action-feedback" role="status">{auditActionMessage}</p>}
             </div>
             {!auditLoading && !auditError && auditLogs.length > 0 && (
               <div className="admin-audit-filters" aria-label="Filter audit history">
@@ -242,7 +155,7 @@ export default function AdminAccountMenu({ basePath, displayName }) {
                   <select id="admin-audit-role" value={auditRoleFilter} onChange={(event) => setAuditRoleFilter(event.target.value)}>
                     <option value="">All roles</option>
                     <option value="admin">Admin</option>
-                    <option value="superadmin">Superadmin</option>
+                    <option value="superadmin">Super Admin</option>
                   </select>
                 </label>
                 <label className="admin-audit-filter-field" htmlFor="admin-audit-from">

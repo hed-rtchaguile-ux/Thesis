@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 
+# Downloaded database backups
+*.wrbackup
+
 # Environment files
 .env
 .env.*

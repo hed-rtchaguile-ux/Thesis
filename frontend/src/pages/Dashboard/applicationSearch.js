@@ -26,7 +26,68 @@ export function filterApplicationsByStatus(applications, status) {
 
 export function getAppointmentDate(application) {
   if (application.appointmentDate && application.appointmentDate !== 'To be assigned by office') return application.appointmentDate
-  return application.preferredAppointmentDate || ''
+  return application.preferredAppointmentDate || application.applicationData?.preferredAppointmentDate || ''
+}
+
+export function getAppointmentDateKey(value) {
+  const normalizedValue = String(value || '').trim()
+  let year
+  let month
+  let day
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(normalizedValue)) {
+    [year, month, day] = normalizedValue.split('-')
+  } else {
+    const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(normalizedValue)
+    if (!match) return ''
+    const [, first, second, parsedYear] = match
+    year = parsedYear
+    month = Number(first) > 12 ? second : first
+    day = Number(first) > 12 ? first : second
+  }
+
+  const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const parsedDate = new Date(`${dateKey}T00:00:00.000Z`)
+  return !Number.isNaN(parsedDate.getTime()) && parsedDate.toISOString().slice(0, 10) === dateKey
+    ? dateKey
+    : ''
+}
+
+function getManilaDateKey(date) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date)
+  const dateParts = Object.fromEntries(parts.map(({ type, value }) => [type, value]))
+  return `${dateParts.year}-${dateParts.month}-${dateParts.day}`
+}
+
+export function getAppointmentCounters(applications, now = new Date()) {
+  const todayKey = getManilaDateKey(now)
+  const todayDate = new Date(`${todayKey}T00:00:00.000Z`)
+  const daysSinceMonday = (todayDate.getUTCDay() + 6) % 7
+  const weekStart = new Date(todayDate)
+  weekStart.setUTCDate(weekStart.getUTCDate() - daysSinceMonday)
+  const weekEnd = new Date(weekStart)
+  weekEnd.setUTCDate(weekEnd.getUTCDate() + 6)
+  const weekStartKey = weekStart.toISOString().slice(0, 10)
+  const weekEndKey = weekEnd.toISOString().slice(0, 10)
+  const monthKey = todayKey.slice(0, 7)
+  const counts = { total: 0, today: 0, week: 0, month: 0 }
+
+  applications.forEach((application) => {
+    const dateKey = getAppointmentDateKey(getAppointmentDate(application))
+    if (!dateKey) return
+
+    counts.total += 1
+    if (dateKey === todayKey) counts.today += 1
+    if (dateKey >= weekStartKey && dateKey <= weekEndKey) counts.week += 1
+    if (dateKey.startsWith(monthKey)) counts.month += 1
+  })
+
+  return counts
 }
 
 export function getFirstAppointmentDate(application) {
@@ -34,8 +95,13 @@ export function getFirstAppointmentDate(application) {
 }
 
 export function getFirstAppointmentTime(application) {
-  if (application.appointmentDate && application.appointmentDate !== 'To be assigned by office') return application.appointmentTime || ''
-  return application.preferredAppointmentTime || application.appointmentTime || ''
+  if (application.appointmentDate && application.appointmentDate !== 'To be assigned by office') {
+    return application.appointmentTime || application.applicationData?.appointmentTime || ''
+  }
+  return application.preferredAppointmentTime
+    || application.applicationData?.preferredAppointmentTime
+    || application.appointmentTime
+    || ''
 }
 
 export function getAppointmentTime(application) {

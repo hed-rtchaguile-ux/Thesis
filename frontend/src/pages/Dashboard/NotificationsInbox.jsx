@@ -18,24 +18,33 @@ export default function NotificationsInbox() {
   useEffect(() => {
     let active = true
 
-    apiFetch('/api/applications')
-      .then(async (response) => {
-        if (!response.ok) throw new Error('Unable to load your notifications.')
-        return response.json()
-      })
-      .then((records) => {
-        if (!active) return
-        setApplications(records)
-        setLoadStatus('ready')
-      })
-      .catch((error) => {
-        if (!active) return
-        setLoadError(error.message)
-        setLoadStatus('error')
-      })
+    function refreshApplications() {
+      apiFetch('/api/applications')
+        .then(async (response) => {
+          if (!response.ok) throw new Error('Unable to load your notifications.')
+          return response.json()
+        })
+        .then((records) => {
+          if (!active) return
+          setApplications(records)
+          setLoadError('')
+          setLoadStatus('ready')
+        })
+        .catch((error) => {
+          if (!active) return
+          setLoadError(error.message)
+          setLoadStatus('error')
+        })
+    }
+
+    refreshApplications()
+    const refreshTimer = window.setInterval(refreshApplications, 30000)
+    window.addEventListener('focus', refreshApplications)
 
     return () => {
       active = false
+      window.clearInterval(refreshTimer)
+      window.removeEventListener('focus', refreshApplications)
     }
   }, [])
 

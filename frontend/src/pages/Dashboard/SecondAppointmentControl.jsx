@@ -42,7 +42,12 @@ function getRequestErrorMessage(error) {
   return error.message || 'The request could not be completed.'
 }
 
-export default function SecondAppointmentControl({ application, onSaved, canApproveFirstCounseling = false }) {
+export default function SecondAppointmentControl({
+  application,
+  onSaved,
+  canApproveFirstCounseling = false,
+  canRecordFirstAppointmentAttendance = false,
+}) {
   const firstDate = dateKey(getFirstAppointmentDate(application))
   const firstCounselingDate = dateKey(getFirstCounselingDate(application))
   const firstCounselingTime = getFirstCounselingTime(application)
@@ -174,7 +179,7 @@ export default function SecondAppointmentControl({ application, onSaved, canAppr
               </div>
             : !firstAppointmentPassed
               ? <p>Approval is available after the first appointment ({firstDate}{getAppointmentTime(application) ? ` at ${getAppointmentTime(application)}` : ''}) has passed.</p>
-            : canApproveFirstCounseling
+            : canRecordFirstAppointmentAttendance
               ? <div>
                 <p className="admin-second-appointment-note">Confirm attendance at the first appointment to continue.</p>
                 <div className="admin-appointment-workflow-actions">

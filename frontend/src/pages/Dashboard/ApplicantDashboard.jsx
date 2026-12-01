@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { apiFetch, useAuth } from '../auth'
-import { getParentalRequirement } from '../../parentalRequirements'
+import { getAgeFromDateParts, getParentalRequirement } from '../../parentalRequirements'
 import DocumentPreview from './DocumentPreview'
 import { printExcelForm } from './printExcelForm'
 import { formatNotificationDate, getApplicantNotifications } from './applicantNotifications'
-import { getFirstAppointmentAttendanceStatus, getFirstCounselingDate, getFirstCounselingTime } from './applicationSearch'
+import {
+  getAppointmentDate,
+  getAppointmentTime,
+  getFirstAppointmentAttendanceStatus,
+  getFirstCounselingDate,
+  getFirstCounselingTime,
+} from './applicationSearch'
 import { getDocumentLabel, isHiddenMarriageLicenseDocument } from './documentLabels'
 import './ApplicantDashboard.css'
 
@@ -27,8 +33,43 @@ export default function ApplicantDashboard() {
   const [editForm, setEditForm] = useState({})
   const [receiptUploads, setReceiptUploads] = useState({})
   const [receiptErrors, setReceiptErrors] = useState({})
+  const [receiptSyncStatus, setReceiptSyncStatus] = useState({})
+  const [receiptEmailStatus, setReceiptEmailStatus] = useState({})
   const [receiptPreviewOpen, setReceiptPreviewOpen] = useState({})
   const handledNotificationRef = useRef('')
+
+  useEffect(() => {
+    function updateReceiptSyncStatus(event, status) {
+      const match = /^\/api\/applications\/([^/]+)\/payment-receipt$/.exec(event.detail?.resource || '')
+      if (!match) return
+      setReceiptSyncStatus((current) => ({ ...current, [match[1]]: status }))
+      if (status === 'synced') {
+        const applicationResult = event.detail?.result
+        const emailStatus = applicationResult?.notificationDelivery?.email?.status || 'unknown'
+        setReceiptEmailStatus((current) => ({ ...current, [match[1]]: emailStatus }))
+        if (applicationResult?._id) {
+          setApplications((current) => current.map((item) => (
+            item._id === applicationResult._id ? applicationResult : item
+          )))
+        }
+      }
+      if (status === 'failed') {
+        setReceiptErrors((current) => ({
+          ...current,
+          [match[1]]: event.detail.message || 'Unable to sync the saved receipt.',
+        }))
+      }
+    }
+
+    const handleSynced = (event) => updateReceiptSyncStatus(event, 'synced')
+    const handleFailed = (event) => updateReceiptSyncStatus(event, 'failed')
+    window.addEventListener('wedrings:queue-item-synced', handleSynced)
+    window.addEventListener('wedrings:queue-item-failed', handleFailed)
+    return () => {
+      window.removeEventListener('wedrings:queue-item-synced', handleSynced)
+      window.removeEventListener('wedrings:queue-item-failed', handleFailed)
+    }
+  }, [])
 
   function getFlaggedDocuments(applicationRecord) {
     return Object.entries(applicationRecord.documentReviews || {})
@@ -51,7 +92,10 @@ export default function ApplicantDashboard() {
       setApplication({
         status: latestApplication?.status || 'No applications',
         items: fetchedApplications.length,
-        appointment: formatNotificationDate(latestApplication?.appointmentDate, latestApplication?.appointmentTime),
+        appointment: formatNotificationDate(
+          getAppointmentDate(latestApplication || {}),
+          getAppointmentTime(latestApplication || {}),
+        ),
       })
     }
 
@@ -135,10 +179,10 @@ export default function ApplicantDashboard() {
     if (!file) return
 
     setReceiptErrors((currentErrors) => ({ ...currentErrors, [applicationRecord._id]: '' }))
-    if (!['image/jpeg', 'image/png', 'application/pdf'].includes(file.type)) {
+    if (file.type !== 'application/pdf' || !file.name.toLowerCase().endsWith('.pdf')) {
       setReceiptErrors((currentErrors) => ({
         ...currentErrors,
-        [applicationRecord._id]: 'Choose a JPEG, PNG, or PDF receipt.',
+        [applicationRecord._id]: 'PDF file only.',
       }))
       input.value = ''
       return
@@ -153,6 +197,7 @@ export default function ApplicantDashboard() {
     }
 
     setReceiptUploads((currentUploads) => ({ ...currentUploads, [applicationRecord._id]: true }))
+    setReceiptEmailStatus((current) => ({ ...current, [applicationRecord._id]: '' }))
     try {
       const receipt = await new Promise((resolve, reject) => {
         const reader = new FileReader()
@@ -167,6 +212,10 @@ export default function ApplicantDashboard() {
       })
       const result = await response.json()
       if (!response.ok) throw new Error(result.message || 'Unable to upload the receipt.')
+      if (response.headers.get('X-WedRings-Offline-Queued') === 'true') {
+        setReceiptSyncStatus((current) => ({ ...current, [applicationRecord._id]: 'queued' }))
+        return
+      }
 
       setApplications((currentApplications) => currentApplications.map((item) => (
         item._id === result._id ? result : item
@@ -174,6 +223,14 @@ export default function ApplicantDashboard() {
       setSelectedApplication((currentApplication) => (
         currentApplication?._id === result._id ? result : currentApplication
       ))
+      setReceiptSyncStatus((currentStatuses) => ({
+        ...currentStatuses,
+        [applicationRecord._id]: 'synced',
+      }))
+      setReceiptEmailStatus((current) => ({
+        ...current,
+        [applicationRecord._id]: result.notificationDelivery?.email?.status || 'unknown',
+      }))
     } catch (error) {
       setReceiptErrors((currentErrors) => ({
         ...currentErrors,
@@ -324,17 +381,14 @@ export default function ApplicantDashboard() {
     && field !== 'paymentAmount'
   ))
   function getPersonAge(person) {
-    const savedAge = Number(selectedApplication.applicationData?.[`${person}Age`])
-    if (Number.isFinite(savedAge) && savedAge > 0) return savedAge
     const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(editForm[`${person}Dob`] || ''))
-    if (!match) return null
-    const [, monthText, dayText, yearText] = match
-    const birthDate = new Date(Number(yearText), Number(monthText) - 1, Number(dayText))
-    if (Number.isNaN(birthDate.getTime()) || birthDate > new Date()) return null
-    const today = new Date()
-    return today.getFullYear() - birthDate.getFullYear()
-      - (today.getMonth() < birthDate.getMonth()
-        || (today.getMonth() === birthDate.getMonth() && today.getDate() < birthDate.getDate()) ? 1 : 0)
+    if (match) {
+      const [, monthText, dayText, yearText] = match
+      return getAgeFromDateParts(dayText, monthText, yearText)
+    }
+
+    const savedAge = Number(selectedApplication.applicationData?.[`${person}Age`])
+    return Number.isFinite(savedAge) && savedAge > 0 ? savedAge : null
   }
 
   function getVisibleEditFields(fields) {
@@ -469,6 +523,9 @@ export default function ApplicantDashboard() {
 
           <div className="application-history">
             <h3>My Applications</h3>
+            <p className="portal-license-validity-note" role="note">
+              <strong>120-day validity:</strong> The Marriage License is valid for 120 days from its date of release. If it expires, the couple must start the application process again from the beginning.
+            </p>
             {applicationsStatus === 'loading' && <p role="status">Loading your application history...</p>}
             {applicationsStatus === 'error' && (
               <p className="application-history-error" role="alert">
@@ -482,6 +539,15 @@ export default function ApplicantDashboard() {
               <div className="application-list">
                 {applications.map((item, index) => {
                   const coupleNames = [item.groomFullName, item.brideFullName].filter(Boolean).join(' & ') || 'Couple'
+                  const hasReceiptUploadConfirmation = receiptSyncStatus[item._id] === 'synced'
+                    || (!receiptSyncStatus[item._id] && Boolean(item.paymentReceipt))
+                  const receiptEmailMessage = receiptEmailStatus[item._id] === 'accepted'
+                    ? 'Your receipt was uploaded. Please wait for verification and check your email and WedRings account for updates.'
+                    : receiptEmailStatus[item._id] === 'failed'
+                      ? 'Your receipt was uploaded, but the email notification could not be sent. Please check your WedRings account for updates.'
+                      : receiptEmailStatus[item._id] === 'unknown'
+                        ? 'Your receipt was uploaded. Please wait for verification and check your WedRings account for updates. Email delivery could not be confirmed.'
+                        : 'You have already uploaded your receipt. Please wait for verification/approval and check your WedRings account for updates.'
 
                   return (
                     <div key={`${item._id || item.applicantEmail || index}`} className="application-item">
@@ -495,7 +561,7 @@ export default function ApplicantDashboard() {
                       </div>
                       <div>
                         <span className="application-label">Appointment</span>
-                        <strong>{formatNotificationDate(item.appointmentDate, item.appointmentTime)}</strong>
+                        <strong>{formatNotificationDate(getAppointmentDate(item), getAppointmentTime(item))}</strong>
                       </div>
                       {getFirstCounselingDate(item) && (
                         <div>
@@ -520,19 +586,19 @@ export default function ApplicantDashboard() {
                         </div>
                         <p className="application-receipt-description">
                           {item.paymentReceipt
-                            ? 'Your receipt is saved. You can upload a replacement if needed.'
-                            : 'Upload a photo or PDF of your official payment receipt.'}
+                            ? 'Your receipt is saved. Replacements must be PDF file only.'
+                            : 'Upload a PDF of your official payment receipt (PDF file only).'}
                         </p>
                         <div className="application-receipt-controls">
                           <label className={`receipt-upload-button ${receiptUploads[item._id] ? 'uploading' : ''}`}>
                             <input
                               type="file"
-                              accept="image/jpeg,image/png,application/pdf"
+                              accept="application/pdf,.pdf"
                               disabled={Boolean(receiptUploads[item._id])}
                               onChange={(event) => uploadPaymentReceipt(item, event)}
                             />
                             <span aria-hidden="true">{receiptUploads[item._id] ? '◌' : '↑'}</span>
-                            {receiptUploads[item._id] ? 'Uploading...' : item.paymentReceipt ? 'Replace receipt' : 'Choose receipt'}
+                            {receiptUploads[item._id] ? 'Uploading...' : item.paymentReceipt ? 'Replace receipt (PDF file only)' : 'Choose receipt (PDF file only)'}
                           </label>
                           {item.paymentReceipt && (
                             <button
@@ -553,7 +619,15 @@ export default function ApplicantDashboard() {
                             <DocumentPreview label="Uploaded payment receipt" value={item.paymentReceipt} />
                           </div>
                         )}
-                        <small className="application-receipt-hint">JPEG, PNG, or PDF · Maximum 5 MB</small>
+                        <small className="application-receipt-hint">PDF file only · Maximum 5 MB</small>
+                        {receiptSyncStatus[item._id] === 'queued' && (
+                          <p role="status">Receipt saved on this device. It will upload when internet returns.</p>
+                        )}
+                        {hasReceiptUploadConfirmation && !receiptUploads[item._id] && (
+                          <p className="receipt-upload-confirmation" role="status">
+                            {receiptEmailMessage}
+                          </p>
+                        )}
                         {receiptErrors[item._id] && <p role="alert">{receiptErrors[item._id]}</p>}
                       </div>
                       <div className="application-actions">
@@ -589,7 +663,7 @@ export default function ApplicantDashboard() {
             <section className="applicant-modal" role="dialog" aria-modal="true" aria-labelledby="application-modal-title">
               <div className="applicant-modal-header">
                 <div><span className="application-label">Submitted form</span><h2 id="application-modal-title">Application details</h2></div>
-                <button type="button" className="applicant-modal-close" onClick={() => setSelectedApplication(null)} aria-label="Close application">x</button>
+                <button type="button" className="applicant-modal-close" onClick={() => setSelectedApplication(null)} aria-label="Close application">×</button>
               </div>
 
               <div className="applicant-submission-details">
@@ -615,6 +689,8 @@ export default function ApplicantDashboard() {
                   {selectedApplication.appointmentTime && <p><strong>Scheduled time:</strong> {selectedApplication.appointmentTime}</p>}
                   {selectedApplication.appointmentLocation && <p><strong>Location:</strong> {selectedApplication.appointmentLocation}</p>}
                   <p><strong>Status:</strong> {selectedApplication.status || 'For Review'}</p>
+                  <p><strong>Initial staff review:</strong> {selectedApplication.initialReviewStatus || 'Pending'}</p>
+                  {selectedApplication.initialReviewNote && <p><strong>Staff correction note:</strong> {selectedApplication.initialReviewNote}</p>}
                   {getFirstAppointmentAttendanceStatus(selectedApplication) && <p><strong>First appointment attendance:</strong> {getFirstAppointmentAttendanceStatus(selectedApplication) === 'attended' ? 'Confirmed' : 'Not attended'}</p>}
                   {getFirstCounselingDate(selectedApplication) && <p><strong>1st Counseling:</strong> {formatNotificationDate(getFirstCounselingDate(selectedApplication), getFirstCounselingTime(selectedApplication))}</p>}
                   {selectedApplication.postingStartDate && <p><strong>10-day posting started:</strong> {formatNotificationDate(selectedApplication.postingStartDate)}</p>}

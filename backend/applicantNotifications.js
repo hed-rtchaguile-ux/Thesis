@@ -93,6 +93,16 @@ function getEmailDetails(application, event) {
     addDetail('Date of application', formatEmailDate(application.createdAt));
     addDetail('Release date', formatEmailDate(application.licenseReleaseDate));
     addDetail('Office location', getAppointmentOfficeLocation(application));
+  } else if (eventName === 'paymentReceipt') {
+    addDetail('Applicant 1', application.groomFullName);
+    addDetail('Applicant 2', application.brideFullName);
+    addDetail('Receipt status', 'Received; waiting for office verification');
+  } else if (eventName.startsWith('accepted-')) {
+    const documentKey = eventName.slice('accepted-'.length);
+    const documentName = documentKey.replace(/([A-Z])/g, ' $1').replace(/^./, (letter) => letter.toUpperCase());
+    addDetail('Verified document', documentName);
+    addDetail('Applicants', coupleNames.join(' & '));
+    addDetail('Date verified', formatEmailDate(application.updatedAt));
   } else if (['firstCounselingScheduled', 'firstCounselingReminder'].includes(eventName)) {
     addAppointmentDetails(
       details,
@@ -126,6 +136,10 @@ function buildApplicantEmailContent(application, title, message, event) {
   const details = getEmailDetails(application, event);
   const nextSteps = eventName === 'submitted'
     ? ['Processing updates will be shared through your WedRings account.', 'We will notify you if additional information is needed.']
+    : eventName === 'paymentReceipt'
+      ? ['Sign in to your WedRings account to follow receipt verification and application updates.']
+      : eventName.startsWith('accepted-')
+        ? ['Continue checking your WedRings account for the remaining document reviews and application updates.']
     : eventName === 'applicationStatus' && application.status === 'For Review'
       ? ['We will notify you if additional information is needed.']
       : eventName === 'applicationStatus' && application.status === 'Verified'

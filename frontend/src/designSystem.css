@@ -1,0 +1,706 @@
+:root {
+  --wr-ink: #26372f;
+  --wr-muted: #69776f;
+  --wr-forest: #174b41;
+  --wr-forest-deep: #103a33;
+  --wr-forest-soft: #eaf1ed;
+  --wr-gold: #c49a5b;
+  --wr-canvas: #f5f2ea;
+  --wr-surface: #fffdf9;
+  --wr-border: #e4ded2;
+  --wr-shadow: 0 14px 36px rgba(34, 52, 43, 0.08);
+  color: var(--wr-ink);
+  background: var(--wr-canvas);
+}
+
+body {
+  color: var(--wr-ink);
+  background: var(--wr-canvas);
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+:focus-visible {
+  outline: 3px solid rgba(196, 154, 91, 0.72);
+  outline-offset: 3px;
+}
+
+.app-shell,
+.applicant-shell,
+.registration-page,
+.app-content,
+.applicant-main,
+.registration-main,
+.profile-page {
+  background:
+    radial-gradient(ellipse at 92% 0%, rgba(196, 154, 91, 0.08), transparent 30rem),
+    var(--wr-canvas);
+}
+
+.app-shell .app-sidebar,
+.applicant-shell .applicant-sidebar,
+.registration-page .registration-sidebar {
+  background: linear-gradient(155deg, #103a33 0%, #174b41 56%, #20594b 100%);
+  box-shadow: 8px 0 28px rgba(25, 53, 43, 0.1);
+}
+
+.app-sidebar .brand-mark,
+.applicant-sidebar .brand-mark,
+.registration-sidebar .brand-mark {
+  border: 1px solid rgba(231, 199, 144, 0.44);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.app-sidebar .nav-item,
+.applicant-sidebar .nav-item,
+.registration-sidebar .nav-item {
+  min-height: 42px;
+  border-radius: 11px;
+  transition: background-color 160ms ease, color 160ms ease, transform 160ms ease;
+}
+
+.app-sidebar .nav-item:hover,
+.applicant-sidebar .nav-item:hover,
+.registration-sidebar .nav-item:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.app-sidebar .nav-item.active,
+.applicant-sidebar .nav-item.active,
+.registration-sidebar .nav-item.active {
+  color: #fffdf8;
+  background: rgba(220, 184, 123, 0.2);
+  box-shadow: inset 3px 0 #d9b879;
+}
+
+.login-page-shell {
+  background: var(--wr-canvas);
+}
+
+.login-page-shell .login-intro {
+  isolation: isolate;
+  overflow: hidden;
+  background: linear-gradient(145deg, #103a33 0%, #174b41 58%, #286452 100%);
+}
+
+.login-page-shell .login-intro::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  right: -15%;
+  bottom: -34%;
+  width: min(62vw, 680px);
+  aspect-ratio: 1;
+  border: 1px solid rgba(234, 205, 157, 0.3);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 42px rgba(234, 205, 157, 0.055),
+    0 0 0 86px rgba(234, 205, 157, 0.04),
+    0 0 0 132px rgba(234, 205, 157, 0.025);
+  pointer-events: none;
+}
+
+.login-page-shell .login-intro::after {
+  background: radial-gradient(circle at 22% 30%, rgba(214, 180, 119, 0.16), transparent 34%);
+}
+
+.login-page-shell .brand,
+.login-page-shell .login-intro h1 {
+  color: #fffdf8;
+}
+
+.login-page-shell .brand-mark {
+  border: 1px solid rgba(234, 205, 157, 0.45);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.login-page-shell .intro-description {
+  color: rgba(255, 253, 248, 0.78);
+}
+
+.login-page-shell .login-panel {
+  background:
+    radial-gradient(ellipse at 88% 8%, rgba(196, 154, 91, 0.12), transparent 24rem),
+    var(--wr-canvas);
+}
+
+.login-page-shell .panel-inner {
+  padding: 32px;
+  border: 1px solid var(--wr-border);
+  border-radius: 22px;
+  background: var(--wr-surface);
+  box-shadow: 0 24px 60px rgba(34, 52, 43, 0.12);
+}
+
+.login-page-shell .panel-inner h2 {
+  color: var(--wr-ink);
+  font-family: var(--heading);
+  font-weight: 500;
+}
+
+.login-page-shell .login-form input {
+  border-color: #d9d4c9;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.login-page-shell .login-form input:focus {
+  border-color: var(--wr-forest);
+  box-shadow: 0 0 0 3px rgba(23, 75, 65, 0.13);
+}
+
+.login-page-shell .signup-privacy-notice {
+  border-color: var(--wr-border);
+  border-radius: 12px;
+  background: #f8f6f0;
+}
+
+.login-page-shell .login-form button[type='submit'] {
+  min-height: 48px;
+  border-radius: 11px;
+  background: linear-gradient(135deg, var(--wr-forest), #246353);
+  box-shadow: 0 8px 18px rgba(23, 75, 65, 0.18);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.login-page-shell .login-form button[type='submit']:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 24px rgba(23, 75, 65, 0.24);
+}
+
+.registration-main .registration-card,
+.applicant-main .summary-card,
+.applicant-main .application-item,
+.applicant-main .notification-inbox,
+.profile-page .profile-card,
+.profile-page .info-panel,
+.profile-page .change-password-panel,
+.applicant-main .admin-reports,
+.applicant-main .notice-editor,
+.applicant-main .notice-list,
+.backup-recovery .backup-list-section,
+.backup-recovery .backup-restore-section {
+  border-color: var(--wr-border);
+  border-radius: 18px;
+  background: var(--wr-surface);
+  box-shadow: var(--wr-shadow);
+}
+
+.registration-page .registration-header h1,
+.applicant-main .topbar-main h1,
+.profile-page .profile-header h1,
+.applicant-main .admin-reports h2,
+.backup-recovery-heading h2 {
+  color: var(--wr-ink);
+}
+
+.applicant-main .welcome-banner {
+  border: 1px solid #d9e3d9;
+  border-radius: 18px;
+  background: linear-gradient(115deg, #e6efe8 0%, #f8f0df 100%);
+  box-shadow: var(--wr-shadow);
+}
+
+.applicant-main .banner-icon,
+.applicant-main .card-icon,
+.profile-page .profile-avatar {
+  color: var(--wr-forest);
+  background: linear-gradient(145deg, #e5eee7, #f3ead8);
+}
+
+.applicant-main .summary-card {
+  border-radius: 16px;
+  box-shadow: 0 10px 24px rgba(34, 52, 43, 0.06);
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.applicant-main .summary-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 30px rgba(34, 52, 43, 0.1);
+}
+
+.applicant-main .admin-application-row,
+.applicant-main .application-item {
+  border-color: var(--wr-border);
+  border-radius: 14px;
+  background: var(--wr-surface);
+}
+
+.registration-main .field-group input,
+.registration-main .field-group select,
+.registration-main .field-group textarea,
+.registration-main .admin-report-filter-grid select,
+.applicant-main .admin-reports input,
+.applicant-main .admin-reports select,
+.profile-page .change-password-form input,
+.backup-recovery input {
+  border-color: #d9d4c9;
+  border-radius: 9px;
+  background-color: #fff;
+}
+
+.registration-main .field-group input:focus,
+.registration-main .field-group select:focus,
+.registration-main .field-group textarea:focus,
+.applicant-main .admin-reports input:focus,
+.applicant-main .admin-reports select:focus,
+.profile-page .change-password-form input:focus,
+.backup-recovery input:focus {
+  border-color: var(--wr-forest);
+  outline: 2px solid rgba(23, 75, 65, 0.12);
+}
+
+.registration-main .step-item.current .step-number,
+.registration-main .yes-no-option.selected span {
+  border-color: var(--wr-forest);
+  color: var(--wr-forest);
+  background: var(--wr-forest-soft);
+}
+
+.registration-main .parental-form-download a,
+.backup-recovery .backup-create-button,
+.backup-recovery .backup-download-button,
+.profile-page .primary-button {
+  border-color: var(--wr-forest);
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--wr-forest), #246353);
+  box-shadow: 0 6px 16px rgba(23, 75, 65, 0.14);
+}
+
+.registration-main .document-upload-card,
+.registration-main .formal-box {
+  border-color: var(--wr-border);
+  border-radius: 14px;
+  background: rgba(255, 253, 249, 0.86);
+}
+
+.registration-main .document-upload-card:hover {
+  border-color: var(--wr-gold);
+  box-shadow: 0 0 0 3px rgba(196, 154, 91, 0.12);
+}
+
+.appointment-calendar .appointment-calendar-month-heading h3,
+.appointment-calendar .appointment-calendar-slots-heading h4 {
+  color: var(--wr-ink);
+}
+
+.appointment-calendar .appointment-calendar-day,
+.appointment-calendar .appointment-calendar-slot {
+  border-color: var(--wr-border);
+  border-radius: 12px;
+  background: var(--wr-surface);
+}
+
+.appointment-calendar .appointment-calendar-day.available {
+  border-color: #bdd2c1;
+  background: #edf4ee;
+}
+
+.appointment-calendar .appointment-calendar-day.selected,
+.appointment-calendar .appointment-calendar-slot.selected {
+  border-color: var(--wr-forest);
+  outline-color: var(--wr-forest);
+  box-shadow: 0 0 0 2px rgba(23, 75, 65, 0.16);
+}
+
+.appointment-calendar .appointment-calendar-month-navigation button,
+.appointment-calendar .appointment-calendar-reference {
+  border-color: var(--wr-border);
+  border-radius: 10px;
+  color: var(--wr-forest);
+}
+
+.applicant-main .admin-reports .admin-report-grid article {
+  border-radius: 12px;
+  border-left-color: var(--wr-gold);
+  background: linear-gradient(120deg, #edf3ee, #faf5e9);
+}
+
+.applicant-main .admin-reports .admin-report-grid strong,
+.applicant-main .admin-reports .admin-report-breakdown h3 {
+  color: var(--wr-forest-deep);
+}
+
+.backup-recovery .backup-schedule-card > div {
+  border-color: var(--wr-border);
+  border-radius: 14px;
+  background: linear-gradient(145deg, #fffdf9, #f5f2ea);
+}
+
+.profile-page .profile-card {
+  padding: 28px;
+}
+
+.applicant-main .applicant-modal-backdrop {
+  background: rgba(16, 58, 51, 0.52);
+  backdrop-filter: blur(4px);
+}
+
+.applicant-main .applicant-modal {
+  padding: clamp(20px, 4vw, 32px);
+  border: 1px solid rgba(196, 154, 91, 0.32);
+  border-radius: 20px;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(196, 154, 91, 0.09), transparent 22rem),
+    var(--wr-canvas);
+  box-shadow: 0 28px 72px rgba(16, 43, 35, 0.28);
+}
+
+.applicant-main .applicant-modal-header {
+  align-items: flex-start;
+  margin-bottom: 8px;
+}
+
+.applicant-main .applicant-modal-header .application-label {
+  color: var(--wr-forest);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.applicant-main .applicant-modal-header h2 {
+  margin: 6px 0 18px;
+  color: var(--wr-ink);
+  font-family: var(--heading);
+  font-size: clamp(22px, 4vw, 28px);
+  font-weight: 600;
+}
+
+.applicant-main .applicant-modal-close {
+  width: 40px;
+  height: 40px;
+  border-color: var(--wr-border);
+  color: var(--wr-forest);
+  background: var(--wr-surface);
+  font-size: 18px;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.applicant-main .applicant-modal-close:hover {
+  transform: rotate(4deg);
+  background: var(--wr-forest-soft);
+}
+
+.applicant-main .applicant-detail-card,
+.applicant-main .applicant-document-review {
+  padding: 16px 18px;
+  border: 1px solid var(--wr-border);
+  border-radius: 14px;
+  background: rgba(255, 253, 249, 0.9);
+  box-shadow: 0 5px 16px rgba(34, 52, 43, 0.035);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+
+.applicant-main .applicant-detail-card:hover,
+.applicant-main .applicant-document-review:hover {
+  border-color: rgba(196, 154, 91, 0.62);
+  box-shadow: 0 8px 20px rgba(34, 52, 43, 0.07);
+}
+
+.applicant-main .applicant-detail-disclosure > summary,
+.applicant-main .applicant-document-review > summary {
+  min-height: 42px;
+}
+
+.applicant-main .applicant-detail-disclosure > summary h3,
+.applicant-main .applicant-document-review > summary h3 {
+  margin: 0;
+  color: var(--wr-forest);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.045em;
+}
+
+.applicant-main .applicant-detail-disclosure > summary::after,
+.applicant-main .applicant-document-review > summary::after {
+  color: var(--wr-gold);
+  font-size: 26px;
+}
+
+.applicant-main .applicant-detail-disclosure[open],
+.applicant-main .applicant-document-review[open] {
+  border-color: rgba(23, 75, 65, 0.28);
+  background: var(--wr-surface);
+}
+
+.applicant-main .applicant-detail-disclosure[open] > summary,
+.applicant-main .applicant-document-review[open] > summary {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--wr-border);
+}
+
+.applicant-main .applicant-detail-disclosure > summary:focus-visible,
+.applicant-main .applicant-document-review > summary:focus-visible,
+.applicant-main .applicant-modal-close:focus-visible {
+  outline: 3px solid rgba(196, 154, 91, 0.58);
+  outline-offset: 3px;
+}
+
+.applicant-main .applicant-submission-details h3 {
+  color: var(--wr-forest);
+}
+
+.applicant-main .applicant-submission-details p {
+  display: grid;
+  grid-template-columns: minmax(140px, 0.65fr) minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
+  padding: 9px 0;
+  border-bottom: 1px solid rgba(228, 222, 210, 0.72);
+  color: var(--wr-muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.applicant-main .applicant-submission-details p:last-child {
+  border-bottom: 0;
+}
+
+.applicant-main .applicant-submission-details p strong {
+  color: var(--wr-ink);
+}
+
+.applicant-main .applicant-document-details {
+  margin-top: 0;
+  padding-top: 16px;
+  border-top: 0;
+}
+
+.applicant-main .applicant-document-review p {
+  padding: 9px 0;
+  border-bottom: 1px solid rgba(228, 222, 210, 0.72);
+  color: var(--wr-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.applicant-main .applicant-document-review p:last-child {
+  border-bottom: 0;
+}
+
+.applicant-main .applicant-document-review p strong {
+  color: var(--wr-ink);
+}
+
+.applicant-main .document-status-redo {
+  width: fit-content;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #8c3737;
+  background: #fae9e6;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.applicant-main .document-redo-note {
+  color: #8c3737;
+}
+
+.applicant-main .applicant-modal-actions {
+  margin-top: 8px;
+  padding-top: 18px;
+  border-top: 1px solid var(--wr-border);
+}
+
+.applicant-main .applicant-modal-actions .application-view-button {
+  min-width: 150px;
+  min-height: 44px;
+  padding: 10px 18px;
+  border: 1px solid var(--wr-forest);
+  border-radius: 10px;
+  color: #fffdf8;
+  background: linear-gradient(135deg, var(--wr-forest), #246353);
+  box-shadow: 0 6px 16px rgba(23, 75, 65, 0.16);
+  font-size: 13px;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.applicant-main .applicant-modal-actions .application-view-button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 22px rgba(23, 75, 65, 0.22);
+}
+
+.admin-applicant-shell .review-modal-backdrop {
+  background: rgba(16, 58, 51, 0.54);
+  backdrop-filter: blur(4px);
+}
+
+.admin-applicant-shell .review-modal {
+  padding: clamp(20px, 3vw, 32px);
+  border: 1px solid rgba(196, 154, 91, 0.34);
+  border-radius: 20px;
+  background:
+    radial-gradient(ellipse at 100% 0%, rgba(196, 154, 91, 0.08), transparent 24rem),
+    var(--wr-canvas);
+  box-shadow: 0 28px 72px rgba(16, 43, 35, 0.3);
+}
+
+.admin-applicant-shell .review-modal-header {
+  align-items: flex-start;
+  margin-bottom: 20px;
+}
+
+.admin-applicant-shell .review-modal-header h2 {
+  margin: 6px 0 0;
+  color: var(--wr-ink);
+  font-family: var(--heading);
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 600;
+}
+
+.admin-applicant-shell .review-modal-close {
+  width: 40px;
+  height: 40px;
+  border-color: var(--wr-border);
+  color: var(--wr-forest);
+  background: var(--wr-surface);
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.admin-applicant-shell .review-modal-close:hover {
+  transform: rotate(4deg);
+  background: var(--wr-forest-soft);
+}
+
+.admin-applicant-shell .review-modal .admin-details-panel {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.admin-applicant-shell .review-modal .admin-details-group {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--wr-border);
+  border-radius: 14px;
+  background: var(--wr-surface);
+  box-shadow: 0 5px 16px rgba(34, 52, 43, 0.04);
+}
+
+.admin-applicant-shell .review-modal .admin-details-group h4 {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--wr-border);
+  color: var(--wr-forest);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.055em;
+}
+
+.admin-applicant-shell .review-modal .admin-details-group p {
+  margin: 0;
+  padding: 7px 0;
+  border-bottom: 1px solid rgba(228, 222, 210, 0.72);
+  color: var(--wr-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.admin-applicant-shell .review-modal .admin-details-group p:last-child {
+  border-bottom: 0;
+}
+
+.admin-applicant-shell .review-modal .admin-details-group p strong {
+  color: var(--wr-ink);
+  font-weight: 700;
+}
+
+.admin-applicant-shell .review-modal .admin-details-group.admin-document-review-list,
+.admin-applicant-shell .review-modal .admin-application-editor,
+.admin-applicant-shell .review-modal .admin-appointment-panel,
+.admin-applicant-shell .review-modal .admin-print-actions {
+  grid-column: 1 / -1;
+}
+
+.admin-applicant-shell .review-modal .admin-document-disclosure,
+.admin-applicant-shell .review-modal .admin-application-editor-person,
+.admin-applicant-shell .review-modal .admin-application-editor-section {
+  border-color: var(--wr-border);
+  border-radius: 11px;
+  background: #fff;
+}
+
+.admin-applicant-shell .review-modal .admin-document-review-row + .admin-document-review-row {
+  margin-top: 9px;
+}
+
+.admin-applicant-shell .review-modal .admin-print-actions {
+  justify-content: flex-end;
+  margin-top: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--wr-border);
+}
+
+.admin-applicant-shell .review-modal .admin-print-actions .admin-details-button {
+  min-width: 150px;
+  min-height: 42px;
+  padding: 10px 16px;
+  border: 1px solid var(--wr-forest);
+  border-radius: 10px;
+  color: #fffdf8;
+  background: linear-gradient(135deg, var(--wr-forest), #246353);
+  box-shadow: 0 6px 16px rgba(23, 75, 65, 0.16);
+}
+
+@media (max-width: 760px) {
+  .login-page-shell .panel-inner {
+    padding: 24px 20px;
+    border-radius: 18px;
+  }
+
+  .applicant-main .applicant-modal {
+    border-radius: 16px;
+  }
+
+  .applicant-main .applicant-detail-card,
+  .applicant-main .applicant-document-review {
+    padding: 14px;
+  }
+
+  .applicant-main .applicant-submission-details p {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .admin-applicant-shell .review-modal {
+    border-radius: 16px;
+  }
+
+  .admin-applicant-shell .review-modal .admin-details-panel {
+    grid-template-columns: 1fr;
+    gap: 11px;
+  }
+
+  .admin-applicant-shell .review-modal .admin-details-group {
+    padding: 14px;
+  }
+
+  .admin-applicant-shell .review-modal .admin-print-actions .admin-details-button {
+    width: 100%;
+  }
+
+  .profile-page .profile-card {
+    padding: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}

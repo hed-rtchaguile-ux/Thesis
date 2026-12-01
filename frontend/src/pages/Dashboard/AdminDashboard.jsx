@@ -229,7 +229,12 @@ function ApplicationDetails({ application, onAppointmentSaved, onApplicationEdit
       <div className="admin-details-group"><h4>Bride information</h4><p><strong>Name:</strong> {application.brideFullName || 'Not provided'}</p><p><strong>Date of birth:</strong> {application.brideDob || 'Not provided'}</p><p><strong>Gender:</strong> {application.brideGender || 'Not provided'}</p><p><strong>Civil status:</strong> {application.brideCivilStatus || 'Not provided'}</p><p><strong>Mobile:</strong> {application.brideMobile || 'Not provided'}</p><p><strong>Email:</strong> {application.brideEmail || 'Not provided'}</p></div>
       <div className="admin-details-group"><h4>Appointment and payment</h4><p><strong>Applicant-selected date:</strong> {getAppointmentDate(application) || 'Not selected'}</p><p><strong>Applicant-selected time:</strong> {getAppointmentTime(application) || 'Not selected'}</p><p><strong>Location:</strong> {application.appointmentLocation || 'Not provided'}</p><p><strong>Payment:</strong> {application.paymentMethod || 'Not provided'}</p><p><strong>Amount:</strong> {application.paymentAmount || 'Not provided'}</p><p><strong>Status:</strong> {application.status || 'For Review'}</p>{application.paymentReceipt ? <details className="admin-document-disclosure"><summary>Over-the-counter payment receipt</summary><DocumentPreview label="Payment receipt" value={application.paymentReceipt} /></details> : <p><strong>Over-the-counter payment receipt:</strong> Not uploaded</p>}</div>
       <AdminApplicationEditor application={application} onSaved={onApplicationEdited} />
-      <SecondAppointmentControl application={application} onSaved={onAppointmentSaved} canApproveFirstCounseling />
+      <SecondAppointmentControl
+        application={application}
+        onSaved={onAppointmentSaved}
+        canApproveFirstCounseling
+        canRecordFirstAppointmentAttendance
+      />
       <div className="admin-details-group"><h4>Marriage license release</h4><p><strong>Release date:</strong> {application.licenseReleaseDate || 'Not announced'}</p></div>
         <div className="admin-details-group admin-submitted-documents"><h4>Submitted documents</h4>{documents.length > 0 ? documents.map(([key, value]) => <details className="admin-submitted-document admin-document-disclosure" key={key}><summary>{getDocumentLabel(key)}</summary><DocumentPreview label={getDocumentLabel(key)} value={value} /></details>) : <p>No documents listed.</p>}</div>
       <div className="admin-print-actions"><button type="button" className="admin-details-button" onClick={() => printExcelForm(application._id)}>Print form</button></div>

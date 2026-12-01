@@ -1,5 +1,161 @@
 # React + Vite
 
+## Staff roles and approvals
+
+The staff model uses one Super Admin role for the Municipal Civil
+Registrar/Attorney and a staffing target of three Regular Admin accounts.
+Three is a staffing target, not a technical account limit. Only a Super Admin
+can create or deactivate Regular Admin accounts, assign the fixed Regular
+Admin role, and view staff audit logs. Staff account passwords must be shared
+securely; password values are never written to audit logs.
+
+Regular Admin staff check submitted applications and documents, accept or
+reject documents, and approve or reject the initial application review (with
+correction instructions when needed). An initial approval is allowed only
+after every submitted document has been accepted. It forwards the application
+to the Super Admin. The Super Admin alone can give the final approval or
+rejection. Initial review decisions,
+final decisions, and staff account changes are audited.
+
+## Applicant account privacy consent
+
+Applicant signup requires acceptance of the Data Privacy Notice before account
+creation. The accepted notice version and server-recorded consent time are
+stored with the applicant account. Offline signup queues the same consent
+metadata and records it when the registration reaches the server. Confirm the
+notice's official privacy contact and retention wording with the Municipal
+Civil Registrar before treating it as final legal text.
+
+## Super Admin backup and recovery
+
+The Super Admin Backup & Recovery page stores encrypted database snapshots in
+a private S3-compatible bucket. The running backend checks hourly and creates
+a snapshot at startup when none exists, then weekly; cloud backups older than
+seven days are removed. Super Admins can download a cloud copy to a local
+device or upload a downloaded backup to restore the database.
+Encrypted backups include password hashes so accounts can be recovered after
+data loss; plaintext passwords and password-reset tokens are excluded.
+
+Configure `BACKUP_S3_BUCKET`, `BACKUP_S3_REGION`, and a stable, secret
+`BACKUP_ENCRYPTION_KEY` on the backend host. The key must be a base64-encoded
+32-byte value and must be preserved; losing it makes encrypted backups
+unrecoverable. Use a private bucket with public access blocked, limited
+backend permissions, and server-side encryption. The current backup upload
+restore limit is 100 MB.
+
+## Offline applicant workflow
+
+The installed PWA lets applicants complete the application form, attach PDF
+documents, and submit while offline. The form draft and queued submission,
+including its documents, are saved in IndexedDB. The app retries the queue
+when the connection returns while the app is open, and when the app is opened
+again online. The UI only reports an application as submitted after the
+server confirms it.
+
+Offline sign-in is available only for an account previously used on that
+device (including an account registered offline there). New offline
+registrations and application documents remain on that device until sync;
+use a private device and do not clear browser storage before sync completes.
+Appointment dates and times can be selected offline, but slot capacity and
+office holidays are confirmed by the server during sync. If the selected slot
+is no longer available, update the saved application and submit it again.
+Database browsing, password recovery/changes, and server-generated downloads
+still require an internet connection.
+
+## Returning applicants
+
+Applicants can search their own previous applications by name from the
+registration form. The lookup is restricted to the signed-in account and
+returns only personal, birth, contact, and parents' name fields for
+autofill; uploaded documents are not included.
+
+## Address ZIP-code autofill
+
+The applicant, parents, and adviser address sections accept four-digit
+Philippine ZIP codes. A unique match fills the country, province, and
+municipality; when a code maps to multiple municipalities, the applicant
+chooses the correct one. Foreign postal codes are entered manually.
+
+## Marriage-age validation
+
+The date-of-birth picker limits the latest selectable birth date to the
+applicant's 18th-birthday cutoff. Both the form and application API reject
+applicants younger than 18.
+
+CEDULA is optional; the government-issued valid ID remains required.
+
+Parental documents are based on the applicant's current age calculated from
+their date of birth: ages 18–20 require parental consent, ages 21–24 require
+parental advice, and applicants aged 25 or older do not require either.
+
+Civil-status choices are Single, Widowed, and Annulled. Divorced is available
+only when the applicant's citizenship is non-Filipino. Naturalized Filipino
+and Dual Citizen applicants follow Filipino civil-status rules and must upload
+proof of Philippine citizenship.
+
+Religion / Religious Sect provides common suggestions (including Catholic,
+Christian, Iglesia ni Cristo, Islam, Buddhist, and Hindu) while allowing
+applicants to enter another answer. When it contains Muslim or Islam, the form
+advises the applicant to contact the Municipal Civil Registrar about
+case-specific requirements under Muslim Personal Laws (Sharia).
+
+## Marriage license validity
+
+The application review form and applicant portal remind applicants that a
+Marriage License is valid for 120 days from its release date. If it expires,
+the couple must start the application process again from the beginning.
+
+Selecting Widowed automatically records a prior marriage ended by the
+spouse's death. The form asks for the place and date of death and requires the
+deceased spouse's death certificate.
+
+## Parent status and guardian documents
+
+For both the groom and bride, the form asks whether the father and mother are
+alive. Parent details are shown only for a parent marked alive; marking a
+parent deceased hides and clears that parent's details. If both parents are
+deceased and the applicant is age 18–24, the nearest-of-kin/guardian consent or
+advice and an affidavit are required with the application.
+
+## Appointment calendar
+
+Applicants choose from hourly appointment slots between 8:00 AM and 4:00 PM.
+Each slot allows up to five bookings. The calendar blocks dates less than
+three calendar days away, weekends, Philippine fixed-date national holidays,
+and dates at capacity. The server enforces the same rules during submission
+and uses atomic slot keys to prevent concurrent overbooking.
+
+Admins can review monthly slot counts and open an applicant by the
+date-wide `MMDDYY-01` reference shown on the calendar. Add movable or
+year-specific special holidays in the Appointments page so they are blocked
+for applicants.
+
+## Appointment email notifications
+
+Application-received and status emails include the selected or assigned
+appointment date, time, and office. Counseling schedule and reminder emails
+include their scheduled date, time, and office. If a counseling time has not
+yet been assigned, the email states that the office will confirm it.
+
+## Applicant review notifications
+
+Receipt uploads appear in the applicant dashboard and inbox, and send an
+email confirmation when email delivery is configured. Changed document review
+results (accepted or needs redo), application decisions, and appointment
+updates are shown in the applicant account and emailed where applicable. The
+dashboard and inbox refresh automatically while open. Email delivery requires
+the backend's Brevo or SMTP settings; in-app notifications do not depend on
+email configuration.
+
+## PDF-only document uploads
+
+Application documents, payment receipts, and replacement uploads accept PDF
+files only. Each application PDF can be up to 20 MB, with a 50 MB total limit;
+payment receipts can be up to 5 MB. Applicants pay over the counter at the
+Municipal Treasurer's Office.
+The couple photo for the 10-day Marriage Banns public notice is required and
+must be uploaded as a PDF containing the photo.
+
 ## Deploying to Vercel
 
 Deploy the repository root as the Vercel project root. Vercel detects the Vite

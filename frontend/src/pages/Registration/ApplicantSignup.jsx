@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
+import { PRIVACY_NOTICE_VERSION } from '../../privacyNotice'
 import logoImage from '../../assets/wedrings-mark-small.png'
 import '../login/LoginPage.css'
 
@@ -11,6 +12,7 @@ export default function ApplicantSignup() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [privacyNoticeAccepted, setPrivacyNoticeAccepted] = useState(false)
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
@@ -30,15 +32,23 @@ export default function ApplicantSignup() {
       return
     }
 
+    if (!privacyNoticeAccepted) {
+      setError('Read and accept the Data Privacy Notice before creating your account.')
+      return
+    }
+
     setIsSubmitting(true)
     try {
-      const result = await register(name, email, password)
+      const result = await register(name, email, password, PRIVACY_NOTICE_VERSION)
       if (!result.success) {
         setError(result.message)
         return
       }
 
-      navigate('/applicant/dashboard', { replace: true })
+      navigate(result.queued ? '/applicant/registration' : '/applicant/dashboard', {
+        replace: true,
+        state: result.queued ? { offlineSignupQueued: true } : undefined,
+      })
     } finally {
       setIsSubmitting(false)
     }
@@ -63,6 +73,7 @@ export default function ApplicantSignup() {
         <div className="panel-inner">
           <h2>Create account</h2>
           <p className="form-lead">Register as an applicant to manage your applications. Use an email you can access for password recovery.</p>
+          <p className="form-lead">When offline, your account details are stored on this device until they sync. Use a private device.</p>
 
           <form onSubmit={handleSubmit} className="login-form">
             <label htmlFor="signup-name">Full Name</label>
@@ -76,6 +87,41 @@ export default function ApplicantSignup() {
 
             <label htmlFor="signup-confirm-password">Confirm Password</label>
             <input id="signup-confirm-password" type="password" autoComplete="new-password" minLength={8} maxLength={128} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required />
+
+            <section className="signup-privacy-notice" id="signup-privacy-notice" aria-labelledby="signup-privacy-heading">
+              <h3 id="signup-privacy-heading">Data Privacy Notice</h3>
+              <p>
+                WedRings collects your account details and the information you provide for yourself and your partner,
+                which may include names, date and place of birth, citizenship, religion, civil status, addresses,
+                contact details, and supporting documents such as birth certificates, CENOMARs, IDs, and payment receipts.
+              </p>
+              <p>
+                This information is used to create and manage your account, process and verify the marriage-license
+                application, schedule appointments, send service updates, and meet applicable public-record requirements.
+                Access is limited to authorized personnel and service providers supporting these purposes; information
+                may also be disclosed when required by law.
+              </p>
+              <p>
+                Records are retained in accordance with applicable government records-retention requirements. For
+                privacy questions or requests, contact the Municipal Civil Registrar’s Office, Villaverde. Please
+                inform your partner before entering their personal information.
+              </p>
+            </section>
+            <label className="signup-privacy-consent" htmlFor="signup-privacy-consent">
+              <input
+                id="signup-privacy-consent"
+                type="checkbox"
+                checked={privacyNoticeAccepted}
+                onChange={(event) => setPrivacyNoticeAccepted(event.target.checked)}
+                aria-describedby="signup-privacy-notice"
+                required
+              />
+              <span>
+                I have read and agree to the Data Privacy Notice and consent to the collection and processing of my
+                personal information for the purposes stated above. I will inform my partner before providing their
+                information.
+              </span>
+            </label>
 
             {error && <p className="form-error" role="alert">{error}</p>}
             <button type="submit" disabled={isSubmitting}>{isSubmitting ? 'Creating account...' : 'Create account'}</button>

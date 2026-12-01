@@ -75,3 +75,34 @@ test('application status email uses an assigned appointment instead of the earli
   assert.doesNotMatch(content.text, /December 15, 2026/);
   assert.ok(content.text.includes(`Office location: ${OFFICE_LOCATION}`));
 });
+
+test('payment receipt email confirms receipt and explains the verification next step', () => {
+  const content = buildApplicantEmailContent(
+    {
+      groomFullName: 'Alex Applicant',
+      brideFullName: 'Jordan Applicant',
+    },
+    'Payment receipt received',
+    'We received the payment receipt. Please wait while the office verifies it.',
+    'paymentReceipt',
+  );
+
+  assert.match(content.text, /Receipt status: Received; waiting for office verification/);
+  assert.match(content.text, /follow receipt verification and application updates/);
+});
+
+test('accepted document email names the verified document and directs the applicant to their account', () => {
+  const content = buildApplicantEmailContent(
+    {
+      groomFullName: 'Alex Applicant',
+      brideFullName: 'Jordan Applicant',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+    'Document verified',
+    'Birth Certificate has been verified by the office.',
+    'accepted-birthCertificate',
+  );
+
+  assert.match(content.text, /Verified document: Birth Certificate/);
+  assert.match(content.text, /remaining document reviews and application updates/);
+});

@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import { queueMutation } from '../offlineQueue'
 
 export const AuthContext = createContext(null)
 
@@ -29,10 +30,40 @@ export function apiFetch(resource, options = {}) {
   const token = sessionStorage.getItem('wedrings-token')
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
+  const method = (options.method || 'GET').toUpperCase()
+  const mayQueue = (resource === '/api/applications' && method === 'POST')
+    || (/^\/api\/applications\/[^/]+\/payment-receipt$/.test(resource) && method === 'PUT')
+
+  function offlineResponse() {
+    return new Response(JSON.stringify({
+      queued: true,
+      message: 'Saved on this device. It will sync to the database when internet is restored.',
+    }), {
+      status: 202,
+      statusText: 'Accepted Offline',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-WedRings-Offline-Queued': 'true',
+      },
+    })
+  }
+
+  if (!navigator.onLine && mayQueue) {
+    return queueMutation(resource, { ...options, headers }).then(offlineResponse)
+  }
+
   return fetch(resource, { ...options, headers }).then((response) => {
     if (response.status === 401) {
       window.dispatchEvent(new Event('wedrings:session-expired'))
     }
+    if (mayQueue && response.status >= 500) {
+      return queueMutation(resource, { ...options, headers }).then(offlineResponse)
+    }
     return response
+  }).catch((error) => {
+    if (mayQueue && error instanceof TypeError) {
+      return queueMutation(resource, { ...options, headers }).then(offlineResponse)
+    }
+    throw error
   })
 }

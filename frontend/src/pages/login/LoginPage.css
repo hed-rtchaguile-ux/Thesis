@@ -175,6 +175,44 @@
   box-shadow: 0 0 0 3px rgba(121, 143, 118, 0.12);
 }
 
+.signup-privacy-notice {
+  margin-top: 10px;
+  padding: 14px;
+  border: 1px solid #d5d3ce;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--ink);
+}
+
+.signup-privacy-notice h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.signup-privacy-notice p {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.login-form .signup-privacy-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 2px 0 0;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
+.login-form .signup-privacy-consent input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--deep-sage);
+}
+
 .password-wrap {
   position: relative;
 }

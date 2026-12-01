@@ -7,9 +7,23 @@ const systemDns = require('node:dns');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { pipeline } = require('node:stream/promises');
+const {
+  DeleteObjectsCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} = require('@aws-sdk/client-s3');
 const { buildPrintFormDocument } = require('./printForm');
 const { getPdfDataFromDataUrl } = require('./documentFormats');
 const { getAllowedCivilStatuses } = require('./civilStatus');
+const { PRIVACY_NOTICE_VERSION, hasAcceptedPrivacyNotice } = require('./privacyConsent');
+const {
+  decryptDatabaseBackup,
+  encryptDatabaseBackup,
+  isValidDatabaseBackupEncryptionKey,
+} = require('./databaseBackupCrypto');
 const {
   APPOINTMENT_CAPACITY_PER_SLOT,
   APPOINTMENT_TIME_OPTIONS,
@@ -25,6 +39,8 @@ const {
 } = require('./appointmentPolicy');
 
 const { sendApplicantNotification } = require('./applicantNotifications');
+const { validateFinalApplicationStatus, validateInitialReview } = require('./initialReviewPolicy');
+const { getAdminAuditAction } = require('./adminAudit');
 
 if (!process.env.VERCEL) {
   dotenv.config({ path: path.join(__dirname, '.env') });
@@ -38,6 +54,9 @@ const DNS_HOST = process.env.DNS_HOST || '127.0.0.1';
 const ALLOWED_FRONTEND_ORIGIN = 'http://localhost:5173';
 const APPLICATION_REQUEST_BODY_LIMIT = '75mb';
 const DATABASE_RESTORE_BODY_LIMIT = '100mb';
+const DATABASE_BACKUP_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+const DATABASE_BACKUP_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const DATABASE_BACKUP_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const MAX_APPLICATION_DOCUMENT_BYTES = 20 * 1024 * 1024;
 const MAX_MONGODB_DOCUMENT_BYTES = 16 * 1024 * 1024;
 const DATABASE_CONNECTION_STRING = process.env.MONGODB_URI;
@@ -51,6 +70,8 @@ const passwordResetRequestWindows = new Map();
 const registrationRequestWindows = new Map();
 let databaseConnectionPromise;
 let applicationIndexesReady = false;
+let databaseBackupS3Client;
+let scheduledDatabaseBackupPromise;
 
 const applicationSchema = new mongoose.Schema({
   applicantEmail: { type: String, required: true, index: true },
@@ -92,6 +113,10 @@ const applicationSchema = new mongoose.Schema({
   documents: { type: Map, of: String },
   documentReviews: { type: Map, of: String },
   documentReviewNotes: { type: Map, of: String },
+  initialReviewStatus: { type: String, enum: ['Pending', 'Approved', 'Needs Changes'], default: 'Pending' },
+  initialReviewNote: String,
+  initialReviewBy: String,
+  initialReviewAt: Date,
   notificationReads: { type: Map, of: Date },
   status: { type: String, default: 'For Review' },
   statusNotificationAt: Date,
@@ -130,6 +155,8 @@ const accountSchema = new mongoose.Schema({
   email: { type: String, required: true, lowercase: true, trim: true },
   passwordHash: { type: String, required: true },
   clientRegistrationId: String,
+  privacyNoticeVersion: String,
+  privacyConsentAt: Date,
   passwordResetTokenHash: String,
   passwordResetExpiresAt: Date,
   passwordResetCodeHash: String,
@@ -360,9 +387,16 @@ async function connectToDatabase() {
           { $set: { status: 'Rejected' } },
         );
         const normalizedStatusCount = legacyVerifyUpdate.modifiedCount + legacyRejectUpdate.modifiedCount;
+        const initialReviewMigration = await Application.updateMany(
+          { status: 'For Review', initialReviewStatus: { $exists: false } },
+          { $set: { initialReviewStatus: 'Pending' } },
+        );
 
         if (normalizedStatusCount > 0) {
           console.log(`Normalized ${normalizedStatusCount} legacy application status(es).`);
+        }
+        if (initialReviewMigration.modifiedCount > 0) {
+          console.log(`Marked ${initialReviewMigration.modifiedCount} existing application(s) for initial staff review.`);
         }
       } catch (collectionError) {
         console.error('MongoDB collection setup error:', collectionError);
@@ -376,6 +410,7 @@ async function connectToDatabase() {
         SuperAdminAccount.createIndexes(),
         AppointmentCounter.createIndexes(),
         OfficeHoliday.createIndexes(),
+        AuditLog.createIndexes(),
       ]);
       applicationIndexesReady = true;
     }).catch((error) => {
@@ -419,7 +454,7 @@ app.get('/api/status', (req, res) => {
   });
 });
 
-app.get('/api/admin/audit-logs', requireRoles(['admin', 'superadmin']), async (req, res) => {
+app.get('/api/admin/audit-logs', requireRoles(['superadmin']), async (req, res) => {
   try {
     if (isDatabaseUnavailable(res, 'Audit history')) return;
     const auditLogs = await AuditLog.find()
@@ -435,72 +470,394 @@ app.get('/api/admin/audit-logs', requireRoles(['admin', 'superadmin']), async (r
   }
 });
 
-app.get('/api/admin/database-backup', requireRoles(['admin', 'superadmin']), async (req, res) => {
-  try {
-    if (isDatabaseUnavailable(res, 'Database backup')) return;
-    const database = mongoose.connection.db;
-    const collections = await database.listCollections({}, { nameOnly: true }).toArray();
-    const backupCollections = {};
-    const accountCredentialFields = {
-      passwordHash: 0,
-      passwordResetTokenHash: 0,
-      passwordResetExpiresAt: 0,
-      passwordResetCodeHash: 0,
-      passwordResetCodeAttempts: 0,
-    };
+function toPublicStaffAccount(account) {
+  return {
+    _id: account._id,
+    name: account.name,
+    email: account.email,
+    isActive: account.isActive !== false,
+    createdAt: account.createdAt,
+  };
+}
 
-    for (const { name } of collections.filter(({ name }) => !name.startsWith('system.'))) {
-      const projection = name.endsWith('_accounts') ? accountCredentialFields : undefined;
-      backupCollections[name] = await database.collection(name).find({}, { projection }).toArray();
+app.get('/api/admin/staff-accounts', requireRoles(['superadmin']), async (req, res) => {
+  try {
+    if (isDatabaseUnavailable(res, 'Staff accounts')) return;
+    const accounts = await AdminAccount.find()
+      .select('_id name email isActive createdAt')
+      .sort({ createdAt: 1 })
+      .lean();
+    res.set('Cache-Control', 'no-store');
+    res.json(accounts.map(toPublicStaffAccount));
+  } catch (error) {
+    console.error('Unable to load staff accounts:', error.message);
+    res.status(500).json({ message: 'Unable to load staff accounts.' });
+  }
+});
+
+app.post('/api/admin/staff-accounts', requireRoles(['superadmin']), async (req, res) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    if (name.length < 2 || name.length > 100) {
+      return res.status(400).json({ message: 'Enter a staff name between 2 and 100 characters.' });
+    }
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ message: 'Enter a valid staff email address.' });
+    }
+    if (password.length < 12 || password.length > 128) {
+      return res.status(400).json({ message: 'Set a temporary password between 12 and 128 characters.' });
+    }
+    if (!APP_AUTH_TOKEN_SECRET) {
+      return res.status(503).json({ message: 'Staff account creation is not configured.' });
+    }
+    if (isDatabaseUnavailable(res, 'Staff account creation')) return;
+
+    const existingAccount = await Promise.all(Object.values(accountModels).map((Account) => (
+      Account.exists({ email })
+    )));
+    if (existingAccount.some(Boolean)) {
+      return res.status(409).json({ message: 'An account already uses this email address.' });
     }
 
-    const exportedAt = new Date();
-    const fileTimestamp = exportedAt.toISOString().replace(/[:.]/g, '-');
-    const backup = {
-      format: 'wedrings-mongodb-extended-json-backup',
-      version: 1,
-      database: database.databaseName,
-      exportedAt: exportedAt.toISOString(),
-      excludedAccountFields: Object.keys(accountCredentialFields),
-      collections: backupCollections,
-    };
-    const serializedBackup = mongoose.mongo.BSON.EJSON.stringify(backup, null, 2, { relaxed: false });
+    const account = await AdminAccount.create({
+      name,
+      email,
+      passwordHash: await hashPassword(password),
+      role: 'admin',
+      isActive: true,
+    });
     await recordAdminAction(req, {
-      action: 'database.backup.downloaded',
+      action: 'staff.account.created',
+      targetType: 'staff-account',
+      targetId: account._id.toString(),
+      targetLabel: account.name,
+      details: { email: account.email, role: 'admin' },
+    });
+    res.status(201).json(toPublicStaffAccount(account));
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: 'An account already uses this email address.' });
+    respondToAdminMutationError(res, error, 'Unable to create the staff account.');
+  }
+});
+
+app.put('/api/admin/staff-accounts/:id/access', requireRoles(['superadmin']), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: 'The staff account identifier is invalid.' });
+  }
+  if (typeof req.body.isActive !== 'boolean') {
+    return res.status(400).json({ message: 'Choose whether the staff account should be active.' });
+  }
+  try {
+    if (isDatabaseUnavailable(res, 'Staff account access')) return;
+    const account = await AdminAccount.findByIdAndUpdate(
+      req.params.id,
+      { $set: { isActive: req.body.isActive } },
+      { new: true, runValidators: true },
+    );
+    if (!account) return res.status(404).json({ message: 'Staff account not found.' });
+    await recordAdminAction(req, {
+      action: 'staff.account.access-updated',
+      targetType: 'staff-account',
+      targetId: account._id.toString(),
+      targetLabel: account.name,
+      details: { isActive: account.isActive },
+    });
+    res.json(toPublicStaffAccount(account));
+  } catch (error) {
+    respondToAdminMutationError(res, error, 'Unable to update staff account access.');
+  }
+});
+
+function getDatabaseBackupStorage() {
+  const bucket = String(process.env.BACKUP_S3_BUCKET || '').trim();
+  const region = String(process.env.BACKUP_S3_REGION || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || '').trim();
+  const endpoint = String(process.env.BACKUP_S3_ENDPOINT || '').trim();
+  const accessKeyId = String(process.env.BACKUP_S3_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = String(process.env.BACKUP_S3_SECRET_ACCESS_KEY || '').trim();
+  const rawPrefix = String(process.env.BACKUP_S3_PREFIX || 'wedrings/database-backups').replace(/^\/+|\/+$/g, '');
+  if (!bucket || !region) {
+    const error = new Error('Configure BACKUP_S3_BUCKET and BACKUP_S3_REGION before using cloud backups.');
+    error.code = 'BACKUP_STORAGE_NOT_CONFIGURED';
+    throw error;
+  }
+  if (!/^[A-Za-z0-9/_=-]+$/.test(rawPrefix) || rawPrefix.includes('..')) {
+    const error = new Error('BACKUP_S3_PREFIX contains unsupported characters.');
+    error.code = 'BACKUP_STORAGE_NOT_CONFIGURED';
+    throw error;
+  }
+  if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
+    const error = new Error('Set both BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY, or use the host IAM role.');
+    error.code = 'BACKUP_STORAGE_NOT_CONFIGURED';
+    throw error;
+  }
+  if (!databaseBackupS3Client) {
+    databaseBackupS3Client = new S3Client({
+      region,
+      ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
+      ...(accessKeyId ? { credentials: { accessKeyId, secretAccessKey } } : {}),
+    });
+  }
+  return {
+    client: databaseBackupS3Client,
+    bucket,
+    prefix: `${rawPrefix}/`,
+  };
+}
+
+function getDatabaseBackupEncryptionKey() {
+  const encryptionKey = String(process.env.BACKUP_ENCRYPTION_KEY || '');
+  if (!isValidDatabaseBackupEncryptionKey(encryptionKey)) {
+    const error = new Error('Configure BACKUP_ENCRYPTION_KEY as a base64-encoded 32-byte key before creating or restoring backups.');
+    error.code = 'BACKUP_ENCRYPTION_NOT_CONFIGURED';
+    throw error;
+  }
+  return encryptionKey;
+}
+
+async function listDatabaseBackupObjects() {
+  const { client, bucket, prefix } = getDatabaseBackupStorage();
+  const objects = [];
+  let continuationToken;
+  do {
+    const result = await client.send(new ListObjectsV2Command({
+      Bucket: bucket,
+      Prefix: prefix,
+      ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+    }));
+    objects.push(...(result.Contents || []).filter((object) => object.Key?.endsWith('.wrbackup')));
+    continuationToken = result.IsTruncated ? result.NextContinuationToken : undefined;
+    if (result.IsTruncated && !continuationToken) throw new Error('Cloud backup listing returned an invalid continuation token.');
+  } while (continuationToken);
+  return objects.sort((left, right) => new Date(right.LastModified || 0) - new Date(left.LastModified || 0));
+}
+
+async function pruneExpiredDatabaseBackups(objects = null) {
+  const { client, bucket } = getDatabaseBackupStorage();
+  const listedObjects = objects || await listDatabaseBackupObjects();
+  const cutoff = Date.now() - DATABASE_BACKUP_RETENTION_MS;
+  const expiredKeys = listedObjects
+    .filter((object) => object.Key && object.LastModified && new Date(object.LastModified).getTime() < cutoff)
+    .map(({ Key }) => ({ Key }));
+  for (let index = 0; index < expiredKeys.length; index += 1000) {
+    const result = await client.send(new DeleteObjectsCommand({
+      Bucket: bucket,
+      Delete: { Objects: expiredKeys.slice(index, index + 1000), Quiet: true },
+    }));
+    if (result.Errors?.length) throw new Error(`Unable to remove ${result.Errors.length} expired cloud backups.`);
+  }
+}
+
+async function createStoredDatabaseBackup({ request, automatic = false } = {}) {
+  if (isDatabaseUnavailableForBackup()) throw new Error('Database backup is temporarily unavailable because the database is disconnected.');
+  const { client, bucket, prefix } = getDatabaseBackupStorage();
+  const encryptionKey = getDatabaseBackupEncryptionKey();
+  const database = mongoose.connection.db;
+  const collections = await database.listCollections({}, { nameOnly: true }).toArray();
+  const backupCollections = {};
+  const excludedAccountFields = [
+    'passwordResetTokenHash',
+    'passwordResetExpiresAt',
+    'passwordResetCodeHash',
+    'passwordResetCodeAttempts',
+  ];
+  const accountProjection = Object.fromEntries(excludedAccountFields.map((field) => [field, 0]));
+
+  for (const { name } of collections.filter(({ name }) => !name.startsWith('system.'))) {
+    const projection = name.endsWith('_accounts') ? accountProjection : undefined;
+    backupCollections[name] = await database.collection(name).find({}, { projection }).toArray();
+  }
+
+  const exportedAt = new Date();
+  const backup = {
+    format: 'wedrings-mongodb-extended-json-backup',
+    version: 2,
+    database: database.databaseName,
+    exportedAt: exportedAt.toISOString(),
+    excludedAccountFields,
+    collections: backupCollections,
+  };
+  const serializedBackup = mongoose.mongo.BSON.EJSON.stringify(backup, null, 2, { relaxed: false });
+  const encryptedBackup = encryptDatabaseBackup(serializedBackup, encryptionKey);
+  const timestamp = exportedAt.toISOString().replace(/[:.]/g, '-');
+  const backupId = `wedrings-database-backup-${timestamp}-${crypto.randomBytes(4).toString('hex')}.wrbackup`;
+  const key = `${prefix}${backupId}`;
+  await client.send(new PutObjectCommand({
+    Bucket: bucket,
+    Key: key,
+    Body: encryptedBackup,
+    ContentLength: encryptedBackup.length,
+    ContentType: 'application/octet-stream',
+    ServerSideEncryption: 'AES256',
+  }));
+  const listedObjects = await listDatabaseBackupObjects();
+  try {
+    await pruneExpiredDatabaseBackups(listedObjects);
+  } catch (error) {
+    const cleanupError = new Error(`Backup ${backupId} was uploaded, but expired cloud backups could not be removed.`);
+    cleanupError.code = 'BACKUP_RETENTION_FAILED';
+    cleanupError.cause = error;
+    throw cleanupError;
+  }
+
+  if (!automatic) {
+    await recordAdminAction(request, {
+      action: 'database.backup.created',
       targetType: 'database',
       targetLabel: database.databaseName,
       details: { collectionCount: Object.keys(backupCollections).length },
     });
-    res.set({
-      'Cache-Control': 'no-store',
-      'Content-Type': 'application/json; charset=utf-8',
-      'Content-Disposition': `attachment; filename="wedrings-database-backup-${fileTimestamp}.json"`,
+  }
+  return {
+    backupId,
+    createdAt: exportedAt.toISOString(),
+    size: encryptedBackup.length,
+    collectionCount: Object.keys(backupCollections).length,
+  };
+}
+
+function isDatabaseUnavailableForBackup() {
+  return mongoose.connection.readyState !== 1;
+}
+
+async function checkScheduledDatabaseBackup() {
+  const isConfigured = process.env.BACKUP_S3_BUCKET
+    && (process.env.BACKUP_S3_REGION || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION)
+    && isValidDatabaseBackupEncryptionKey(process.env.BACKUP_ENCRYPTION_KEY);
+  if (!isConfigured || isDatabaseUnavailableForBackup()) return;
+
+  const backups = await listDatabaseBackupObjects();
+  const latest = backups[0];
+  const latestCreatedAt = latest?.LastModified ? new Date(latest.LastModified).getTime() : 0;
+  if (!latest || Date.now() - latestCreatedAt >= DATABASE_BACKUP_INTERVAL_MS) {
+    await createStoredDatabaseBackup({ automatic: true });
+    return;
+  }
+  await pruneExpiredDatabaseBackups(backups);
+}
+
+function runScheduledDatabaseBackupCheck() {
+  if (scheduledDatabaseBackupPromise) return scheduledDatabaseBackupPromise;
+  scheduledDatabaseBackupPromise = checkScheduledDatabaseBackup()
+    .catch((error) => {
+      console.error('Automatic database backup check failed:', error.message);
+    })
+    .finally(() => {
+      scheduledDatabaseBackupPromise = undefined;
     });
-    res.send(serializedBackup);
+  return scheduledDatabaseBackupPromise;
+}
+
+app.get('/api/admin/database-backups', requireRoles(['superadmin']), async (req, res) => {
+  try {
+    if (isDatabaseUnavailable(res, 'Database backup')) return;
+    const backups = await listDatabaseBackupObjects();
+    const latest = backups[0];
+    const latestCreatedAt = latest?.LastModified ? new Date(latest.LastModified).getTime() : 0;
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      automaticEnabled: Boolean(
+        process.env.BACKUP_S3_BUCKET
+        && (process.env.BACKUP_S3_REGION || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION)
+        && isValidDatabaseBackupEncryptionKey(process.env.BACKUP_ENCRYPTION_KEY),
+      ),
+      schedule: 'weekly',
+      retentionDays: 7,
+      nextBackupAt: latest
+        ? new Date(latestCreatedAt + DATABASE_BACKUP_INTERVAL_MS).toISOString()
+        : new Date().toISOString(),
+      backups: backups.map((backup) => ({
+        backupId: backup.Key.slice(backup.Key.lastIndexOf('/') + 1),
+        createdAt: backup.LastModified,
+        size: backup.Size,
+      })),
+    });
   } catch (error) {
-    if (error.code === 'AUDIT_LOG_FAILED') {
-      return res.status(500).json({ message: error.message });
+    if (error.code === 'BACKUP_STORAGE_NOT_CONFIGURED') {
+      return res.status(503).json({ message: error.message });
     }
-    console.error('Unable to create database backup:', error.message);
-    res.status(500).json({ message: 'Unable to create database backup.' });
+    console.error('Unable to list cloud database backups:', error.message);
+    res.status(500).json({ message: 'Unable to list cloud database backups.' });
   }
 });
 
-app.post('/api/admin/database-restore', requireRoles(['admin', 'superadmin']), async (req, res) => {
+app.post('/api/admin/database-backups', requireRoles(['superadmin']), async (req, res) => {
+  try {
+    if (isDatabaseUnavailable(res, 'Database backup')) return;
+    const backup = await createStoredDatabaseBackup({ request: req });
+    res.set('Cache-Control', 'no-store');
+    res.status(201).json({ message: 'Encrypted backup saved to cloud storage.', backup });
+  } catch (error) {
+    if (error.code === 'BACKUP_STORAGE_NOT_CONFIGURED' || error.code === 'BACKUP_ENCRYPTION_NOT_CONFIGURED') {
+      return res.status(503).json({ message: error.message });
+    }
+    if (error.code === 'AUDIT_LOG_FAILED') {
+      return res.status(500).json({ message: 'The encrypted backup was saved, but its audit record could not be recorded. Refresh the backup list before retrying.' });
+    }
+    if (error.code === 'BACKUP_RETENTION_FAILED') return res.status(500).json({ message: error.message });
+    console.error('Unable to create cloud database backup:', error.message);
+    res.status(500).json({ message: 'Unable to create cloud database backup.' });
+  }
+});
+
+app.get('/api/admin/database-backups/:backupId/download', requireRoles(['superadmin']), async (req, res) => {
+  const { backupId } = req.params;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.wrbackup$/.test(backupId) || backupId.includes('..')) {
+    return res.status(400).json({ message: 'The selected backup identifier is invalid.' });
+  }
+  try {
+    const { client, bucket, prefix } = getDatabaseBackupStorage();
+    const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: `${prefix}${backupId}` }));
+    await recordAdminAction(req, {
+      action: 'database.backup.downloaded',
+      targetType: 'database',
+      targetLabel: mongoose.connection.db.databaseName,
+      details: { backupId },
+    });
+    res.set({
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': `attachment; filename="${backupId}"`,
+    });
+    await pipeline(object.Body, res);
+  } catch (error) {
+    if (error.code === 'BACKUP_STORAGE_NOT_CONFIGURED') {
+      return res.status(503).json({ message: error.message });
+    }
+    if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) {
+      return res.status(404).json({ message: 'The requested cloud backup was not found.' });
+    }
+    console.error('Unable to download cloud database backup:', error.message);
+    if (!res.headersSent) res.status(500).json({ message: 'Unable to download cloud database backup.' });
+    else res.destroy(error);
+  }
+});
+
+app.post('/api/admin/database-restore', requireRoles(['superadmin']), async (req, res) => {
   try {
     if (isDatabaseUnavailable(res, 'Database restore')) return;
 
     const database = mongoose.connection.db;
     const ejson = mongoose.mongo.BSON.EJSON;
     let backup;
+    let isEncryptedBackup = false;
     try {
       backup = ejson.parse(req.body);
-    } catch {
-      return res.status(400).json({ message: 'The selected file is not valid JSON.' });
+      if (backup?.format === 'wedrings-encrypted-database-backup') {
+        isEncryptedBackup = true;
+        const plaintext = decryptDatabaseBackup(Buffer.from(req.body), getDatabaseBackupEncryptionKey());
+        backup = ejson.parse(plaintext);
+      }
+    } catch (error) {
+      if (error.code === 'BACKUP_ENCRYPTION_NOT_CONFIGURED') {
+        return res.status(503).json({ message: error.message });
+      }
+      return res.status(400).json({ message: error.message || 'The selected file is not a valid WedRings backup.' });
     }
     if (
       backup?.format !== 'wedrings-mongodb-extended-json-backup'
-      || backup.version !== 1
+      || (isEncryptedBackup ? backup.version !== 2 : backup.version !== 1)
       || !backup.collections
       || typeof backup.collections !== 'object'
       || Array.isArray(backup.collections)
@@ -573,6 +930,9 @@ app.post('/api/admin/database-restore', requireRoles(['admin', 'superadmin']), a
         if (expectedRole && document.role !== expectedRole) {
           return res.status(400).json({ message: `The backup contains an invalid role in ${name}.` });
         }
+        if (expectedRole && !isEncryptedBackup && document.passwordHash != null) {
+          return res.status(400).json({ message: 'Account password hashes are only accepted from encrypted backups.' });
+        }
       }
       restoredCollections[name] = documents;
     }
@@ -599,18 +959,15 @@ app.post('/api/admin/database-restore', requireRoles(['admin', 'superadmin']), a
               { session },
             ).toArray();
             const currentById = new Map(currentAccounts.map((account) => [String(account._id), account]));
-            if (currentAccounts.length !== documents.length) {
-              const missingCredentialCount = documents.filter((document) => !currentById.has(String(document._id))).length;
-              if (missingCredentialCount > 0) {
-                const error = new Error('This backup contains accounts that no longer exist. Restore was cancelled because their passwords are not present in the backup.');
+            safeDocuments = documents.map((document) => {
+              const currentAccount = currentById.get(String(document._id));
+              const passwordHash = currentAccount?.passwordHash || document.passwordHash;
+              if (!/^[0-9a-f]{32}:[0-9a-f]{128}$/i.test(String(passwordHash || ''))) {
+                const error = new Error('This backup lacks a recoverable account credential. Only encrypted version 2 backups can restore accounts that no longer exist.');
                 error.code = 'ACCOUNT_RESTORE_UNAVAILABLE';
                 throw error;
               }
-            }
-
-            safeDocuments = documents.map((document) => {
-              const currentAccount = currentById.get(String(document._id));
-              const restoredAccount = { ...document, passwordHash: currentAccount.passwordHash };
+              const restoredAccount = { ...document, passwordHash };
               delete restoredAccount.passwordResetTokenHash;
               delete restoredAccount.passwordResetExpiresAt;
               delete restoredAccount.passwordResetCodeHash;
@@ -650,6 +1007,7 @@ app.post('/api/admin/database-restore', requireRoles(['admin', 'superadmin']), a
     await Application.createIndexes();
     await initializeAppointmentReferences();
 
+    req.adminAuditActionRecorded = true;
     res.set('Cache-Control', 'no-store');
     res.json({
       message: 'Database restored successfully.',
@@ -706,6 +1064,7 @@ async function recordAdminAction(req, action) {
       actorRole: req.user.role,
       ...action,
     });
+    req.adminAuditActionRecorded = true;
   } catch (error) {
     console.error('Unable to record admin audit action:', error.message);
     const auditError = new Error('The change was saved, but its audit record could not be recorded.');
@@ -998,6 +1357,16 @@ function requireRoles(allowedRoles) {
       const role = account.role || claims.role;
       if (!allowedRoles.includes(role)) return res.status(403).json({ message: 'You are not allowed to perform this action.' });
       req.user = { id: account._id.toString(), email: account.email, name: account.name, role };
+      if (['admin', 'superadmin'].includes(role)) {
+        res.once('finish', () => {
+          if (req.adminAuditActionRecorded) return;
+          const auditAction = getAdminAuditAction(req, res.statusCode);
+          if (!auditAction) return;
+          recordAdminAction(req, auditAction).catch((error) => {
+            console.error('Unable to record admin request audit action:', error.message);
+          });
+        });
+      }
       return next();
     } catch (error) {
       return next(error);
@@ -1048,6 +1417,9 @@ app.post('/api/auth/register', async (req, res) => {
     if (password.length < 8 || password.length > 128) {
       return res.status(400).json({ message: 'Password must be between 8 and 128 characters.' });
     }
+    if (!hasAcceptedPrivacyNotice(req.body)) {
+      return res.status(400).json({ message: 'Review and accept the current Data Privacy Notice before creating an account.' });
+    }
     if (clientRegistrationId
       && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientRegistrationId)) {
       return res.status(400).json({ message: 'The registration identifier is invalid.' });
@@ -1060,6 +1432,12 @@ app.post('/api/auth/register', async (req, res) => {
     if (clientRegistrationId) {
       const previousAttempt = await ApplicantAccount.findOne({ clientRegistrationId, email }).lean();
       if (previousAttempt && await verifyPassword(password, previousAttempt.passwordHash)) {
+        if (previousAttempt.privacyNoticeVersion !== PRIVACY_NOTICE_VERSION || !previousAttempt.privacyConsentAt) {
+          await ApplicantAccount.updateOne(
+            { _id: previousAttempt._id },
+            { $set: { privacyNoticeVersion: PRIVACY_NOTICE_VERSION, privacyConsentAt: new Date() } },
+          );
+        }
         res.set('Cache-Control', 'no-store');
         return res.status(200).json({
           token: createAccessToken(previousAttempt),
@@ -1093,6 +1471,8 @@ app.post('/api/auth/register', async (req, res) => {
       email,
       passwordHash: await hashPassword(password),
       ...(clientRegistrationId ? { clientRegistrationId } : {}),
+      privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
+      privacyConsentAt: new Date(),
       role: 'applicant',
       isActive: true,
     });
@@ -2062,7 +2442,10 @@ app.put('/api/applications/:id/payment-receipt', requireRoles(['applicant']), as
 
     const application = await Application.findOneAndUpdate(
       { _id: req.params.id, applicantEmail: req.user.email },
-      { $set: { paymentReceipt: receipt } },
+      {
+        $set: { paymentReceipt: receipt },
+        $unset: { 'notificationReads.paymentReceipt': 1 },
+      },
       { new: true, runValidators: true },
     ).lean();
 
@@ -2070,8 +2453,14 @@ app.put('/api/applications/:id/payment-receipt', requireRoles(['applicant']), as
       return res.status(404).json({ message: 'Application not found.' });
     }
 
+    const notificationDelivery = await sendApplicantNotification(
+      application,
+      'Payment receipt received',
+      `We received the payment receipt for ${getCoupleNames(application)}. Please wait while the office verifies it. We will share the result in your WedRings account and by email.`,
+      'paymentReceipt',
+    );
     res.set('Cache-Control', 'no-store');
-    res.json(application);
+    res.json({ ...application, notificationDelivery });
   } catch (error) {
     res.status(400).json({ message: 'Unable to save the payment receipt.', error: error.message });
   }
@@ -2163,9 +2552,19 @@ app.put('/api/applications/:id/admin-information', requireRoles(['admin', 'super
       }
     }
 
+    const update = { $set: updatedFields };
+    if (existingApplication.status === 'For Review') {
+      update.$set.initialReviewStatus = 'Pending';
+      update.$unset = {
+        initialReviewNote: 1,
+        initialReviewBy: 1,
+        initialReviewAt: 1,
+      };
+    }
+
     const application = await Application.findByIdAndUpdate(
       req.params.id,
-      { $set: updatedFields },
+      update,
       { new: true, runValidators: true },
     ).lean();
     if (!application) return res.status(404).json({ message: 'Application not found.' });
@@ -2184,6 +2583,66 @@ app.put('/api/applications/:id/admin-information', requireRoles(['admin', 'super
   }
 });
 
+app.put('/api/applications/:id/initial-review', requireRoles(['admin']), async (req, res) => {
+  try {
+    const { reviewStatus, reviewNote = '' } = req.body;
+    const existingApplication = await Application.findById(req.params.id).lean();
+    if (!existingApplication) return res.status(404).json({ message: 'Application not found.' });
+
+    const validationError = validateInitialReview(existingApplication, reviewStatus, reviewNote);
+    if (validationError) return res.status(validationError.status).json({ message: validationError.message });
+
+    const update = {
+      $set: {
+        initialReviewStatus: reviewStatus,
+        initialReviewBy: req.user.id,
+        initialReviewAt: new Date(),
+      },
+      $unset: { 'notificationReads.initialReview': 1 },
+    };
+    if (reviewStatus === 'Needs Changes') {
+      update.$set.initialReviewNote = String(reviewNote).trim();
+    } else {
+      update.$unset.initialReviewNote = 1;
+    }
+
+    const application = await Application.findByIdAndUpdate(
+      req.params.id,
+      update,
+      { new: true, runValidators: true },
+    ).lean();
+    if (!application) return res.status(404).json({ message: 'Application not found.' });
+
+    await recordAdminAction(req, {
+      action: 'application.initial-review.updated',
+      targetType: 'application',
+      targetId: application._id.toString(),
+      targetLabel: getCoupleNames(application),
+      details: { reviewStatus },
+    });
+
+    const coupleNames = getCoupleNames(application);
+    const notification = reviewStatus === 'Approved'
+      ? {
+        title: 'Initial application review complete',
+        message: `The initial review of the marriage license application for ${coupleNames} is complete. It has been sent to the Super Admin for a final decision.`,
+      }
+      : {
+        title: 'Application corrections needed',
+        message: `Please update the marriage license application for ${coupleNames}. Staff instructions: ${application.initialReviewNote}`,
+      };
+    const notificationDelivery = await sendApplicantNotification(
+      application,
+      notification.title,
+      notification.message,
+      'initialApplicationReview',
+    );
+    res.json({ ...application, notificationDelivery });
+  } catch (error) {
+    respondToAdminMutationError(res, error, 'Unable to update the initial application review.');
+  }
+});
+
 app.put('/api/applications/:id/status', requireRoles(['superadmin']), async (req, res) => {
   try {
     const { status } = req.body;
@@ -2194,18 +2653,31 @@ app.put('/api/applications/:id/status', requireRoles(['superadmin']), async (req
     }
 
     const existingApplication = await Application.findById(req.params.id)
-      .select('status')
+      .select('status initialReviewStatus')
       .lean();
     if (!existingApplication) {
       return res.status(404).json({ message: 'Application not found.' });
     }
 
+    const finalStatusError = validateFinalApplicationStatus(existingApplication, status);
+    if (finalStatusError) {
+      return res.status(finalStatusError.status).json({ message: finalStatusError.message });
+    }
+
     const statusChanged = existingApplication.status !== status;
     const statusUpdate = { $set: { status } };
+    const unsetFields = {};
     if (statusChanged) {
       statusUpdate.$set.statusNotificationAt = new Date();
-      statusUpdate.$unset = { 'notificationReads.statusUpdate': 1 };
+      unsetFields['notificationReads.statusUpdate'] = 1;
     }
+    if (statusChanged && status === 'For Review') {
+      statusUpdate.$set.initialReviewStatus = 'Pending';
+      unsetFields.initialReviewNote = 1;
+      unsetFields.initialReviewBy = 1;
+      unsetFields.initialReviewAt = 1;
+    }
+    if (Object.keys(unsetFields).length > 0) statusUpdate.$unset = unsetFields;
 
     const application = await Application.findByIdAndUpdate(
       req.params.id,
@@ -2606,17 +3078,35 @@ app.put('/api/applications/:id/documents/:documentKey/review', requireRoles(['ad
       return res.status(400).json({ message: 'A redo instruction is required.' });
     }
 
+    const existingApplication = await Application.findById(req.params.id)
+      .select('initialReviewStatus documentReviews documentReviewNotes')
+      .lean();
+    if (!existingApplication) return res.status(404).json({ message: 'Application not found.' });
+    if (existingApplication.initialReviewStatus === 'Approved') {
+      return res.status(409).json({ message: 'This application has been forwarded for final approval; document review is locked.' });
+    }
+
+    const documentKey = req.params.documentKey;
+    const previousReviewStatus = existingApplication.documentReviews?.[documentKey];
+    const previousReviewNote = existingApplication.documentReviewNotes?.[documentKey];
+    const normalizedReviewNote = String(reviewNote || '').trim();
+    const reviewChanged = previousReviewStatus !== reviewStatus
+      || (reviewStatus === 'Needs Redo' && previousReviewNote !== normalizedReviewNote);
     const update = {
       $set: { [`documentReviews.${req.params.documentKey}`]: reviewStatus },
     };
 
     if (reviewStatus === 'Needs Redo') {
-      update.$set[`documentReviewNotes.${req.params.documentKey}`] = String(reviewNote).trim();
-      update.$unset = { [`notificationReads.redo-${req.params.documentKey}`]: 1 };
+      update.$set[`documentReviewNotes.${documentKey}`] = normalizedReviewNote;
+      update.$unset = {
+        [`notificationReads.redo-${documentKey}`]: 1,
+        [`notificationReads.accepted-${documentKey}`]: 1,
+      };
     } else {
       update.$unset = {
-        [`documentReviewNotes.${req.params.documentKey}`]: 1,
-        [`notificationReads.redo-${req.params.documentKey}`]: 1,
+        [`documentReviewNotes.${documentKey}`]: 1,
+        [`notificationReads.redo-${documentKey}`]: 1,
+        [`notificationReads.accepted-${documentKey}`]: 1,
       };
     }
 
@@ -2638,17 +3128,20 @@ app.put('/api/applications/:id/documents/:documentKey/review', requireRoles(['ad
       details: { documentKey: req.params.documentKey, reviewStatus },
     });
 
-    if (reviewStatus === 'Needs Redo') {
-      const documentName = req.params.documentKey.replace(/([A-Z])/g, ' $1').replace(/^./, (letter) => letter.toUpperCase());
+    if (reviewChanged) {
+      const documentName = documentKey.replace(/([A-Z])/g, ' $1').replace(/^./, (letter) => letter.toUpperCase());
       const coupleNames = getCoupleNames(application);
-      const reviewInstruction = application.documentReviewNotes?.[req.params.documentKey];
+      const reviewInstruction = application.documentReviewNotes?.[documentKey];
+      const needsRedo = reviewStatus === 'Needs Redo';
       const notificationDelivery = await sendApplicantNotification(
         application,
-        'Document needs replacement',
-        reviewInstruction
-          ? `${documentName} needs to be replaced for ${coupleNames}. Reviewer note: ${reviewInstruction}`
-          : `${documentName} needs to be replaced for ${coupleNames}.`,
-        `redo-${req.params.documentKey}`,
+        needsRedo ? 'Document needs replacement' : 'Document verified',
+        needsRedo
+          ? reviewInstruction
+            ? `${documentName} needs to be replaced for ${coupleNames}. Reviewer note: ${reviewInstruction}`
+            : `${documentName} needs to be replaced for ${coupleNames}.`
+          : `${documentName} for ${coupleNames} has been verified by the office. Please check your WedRings account for the remaining application updates.`,
+        needsRedo ? `redo-${documentKey}` : `accepted-${documentKey}`,
       );
       return res.json({ ...application, notificationDelivery });
     }
@@ -2677,6 +3170,9 @@ app.put('/api/applications/:id/documents/:documentKey', requireRoles(['admin', '
 
     const existingApplication = await Application.findById(req.params.id);
     if (!existingApplication) return res.status(404).json({ message: 'Application not found.' });
+    if (existingApplication.initialReviewStatus === 'Approved') {
+      return res.status(409).json({ message: 'This application has been forwarded for final approval; document replacement is locked.' });
+    }
     if (!existingApplication.documents?.has(documentKey)) {
       return res.status(404).json({ message: 'Document not found in this application.' });
     }
@@ -2732,7 +3228,7 @@ app.put('/api/applications/:id/documents/:documentKey', requireRoles(['admin', '
 app.put('/api/applications/:id/notifications/:notificationKey/read', requireRoles(['applicant']), async (req, res) => {
   try {
     const { notificationKey } = req.params;
-    if (!/^(submitted|appointment|firstAppointmentApproved|firstAppointmentNoShow|firstCounselingScheduled|postingStarted|firstCounselingApproved|secondAppointment|rejected|statusUpdate|licenseRelease|redo-[A-Za-z0-9_-]+)$/.test(notificationKey)) {
+    if (!/^(submitted|appointment|paymentReceipt|firstAppointmentApproved|firstAppointmentNoShow|firstCounselingScheduled|postingStarted|firstCounselingApproved|secondAppointment|rejected|statusUpdate|initialReview|licenseRelease|redo-[A-Za-z0-9_-]+|accepted-[A-Za-z0-9_-]+)$/.test(notificationKey)) {
       return res.status(400).json({ message: 'Invalid notification.' });
     }
 
@@ -2747,6 +3243,10 @@ app.put('/api/applications/:id/notifications/:notificationKey/read', requireRole
   } catch (error) {
     res.status(400).json({ message: 'Unable to mark notification as read.', error: error.message });
   }
+});
+
+app.use('/api', (req, res) => {
+  res.status(404).json({ message: 'The requested API endpoint was not found on this backend.' });
 });
 
 app.use((error, req, res, next) => {
@@ -2819,8 +3319,15 @@ if (require.main === module) {
       if (mongoose.connection.readyState === 1) void checkCounselingReminders();
     }, 15 * 60 * 1000);
     counselingReminderInterval.unref();
+    const databaseBackupInterval = setInterval(() => {
+      void runScheduledDatabaseBackupCheck();
+    }, DATABASE_BACKUP_CHECK_INTERVAL_MS);
+    databaseBackupInterval.unref();
     connectToDatabase()
-      .then(() => checkCounselingReminders())
+      .then(async () => {
+        await checkCounselingReminders();
+        await runScheduledDatabaseBackupCheck();
+      })
       .catch(() => {
         console.error('Please verify the Atlas cluster is running and your IP is whitelisted.');
       });

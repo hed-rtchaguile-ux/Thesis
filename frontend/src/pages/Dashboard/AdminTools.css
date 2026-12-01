@@ -99,6 +99,125 @@
   cursor: pointer;
 }
 
+.admin-report-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.admin-report-filter-grid label {
+  display: grid;
+  gap: 6px;
+  color: #53645d;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.admin-report-filter-grid select {
+  width: 100%;
+  min-height: 38px;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid #d6ddd8;
+  border-radius: 5px;
+  color: #27332e;
+  background: #fff;
+  font: inherit;
+  font-weight: 400;
+}
+
+.admin-report-filter-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  color: #697795;
+  font-size: 12px;
+}
+
+.admin-report-filter-footer button {
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid #d6ddd8;
+  border-radius: 5px;
+  color: #27332e;
+  background: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.admin-report-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.admin-report-breakdown {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #e1e7e2;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.admin-report-breakdown h3 {
+  margin: 0 0 10px;
+  color: #2f3751;
+  font-size: 15px;
+}
+
+.admin-report-breakdown h4 {
+  margin: 16px 0 8px;
+  color: #53645d;
+  font-size: 13px;
+}
+
+.admin-report-breakdown > p,
+.admin-report-empty {
+  margin: 0 0 8px;
+  color: #697795;
+  font-size: 12px;
+}
+
+.admin-report-count-list {
+  display: grid;
+  gap: 0;
+  max-height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.admin-report-count-list li {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid #edf0ed;
+  color: #53645d;
+  font-size: 12px;
+}
+
+.admin-report-count-list li:first-child {
+  border-top: 0;
+}
+
+.admin-report-count-list span {
+  overflow-wrap: anywhere;
+}
+
+.admin-report-count-list strong {
+  flex: 0 0 auto;
+  color: #263f35;
+  font-size: 13px;
+}
+
 .admin-applicant-search {
   width: min(100%, 340px);
   min-height: 38px;
@@ -237,6 +356,15 @@
 
   .admin-report-grid {
     grid-template-columns: 1fr;
+  }
+
+  .admin-report-filter-grid,
+  .admin-report-breakdown-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-report-breakdown {
+    padding: 13px;
   }
 
   .notice-form {

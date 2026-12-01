@@ -1,26 +1,7 @@
 import { useState } from 'react'
 import { apiFetch } from '../auth'
-
-const citizenshipOptions = [
-  'Filipino',
-  'American',
-  'Australian',
-  'British',
-  'Canadian',
-  'Chinese',
-  'French',
-  'German',
-  'Indian',
-  'Indonesian',
-  'Italian',
-  'Japanese',
-  'Korean',
-  'Malaysian',
-  'Singaporean',
-  'Spanish',
-  'Thai',
-  'Vietnamese',
-]
+import { getCivilStatusOptions, isValidCivilStatus } from '../../civilStatus'
+import { citizenshipOptions, parentStatusOptions, religionOptions } from '../../applicationFieldOptions'
 
 const editorSections = [
   { title: 'Name', matches: (key) => /^(FirstName|MiddleName|LastName|Suffix|FullName)$/.test(key) },
@@ -47,6 +28,7 @@ function getApplicantFields(application) {
       [`${person}FullName`]: application[`${person}FullName`],
       [`${person}Dob`]: application[`${person}Dob`],
       [`${person}Gender`]: application[`${person}Gender`],
+      [`${person}Citizenship`]: application[`${person}Citizenship`],
       [`${person}CivilStatus`]: application[`${person}CivilStatus`],
       [`${person}Mobile`]: application[`${person}Mobile`],
       [`${person}Email`]: application[`${person}Email`],
@@ -54,6 +36,10 @@ function getApplicantFields(application) {
     Object.entries(rootFields).forEach(([key, value]) => {
       if ((!fields[key] || !fields[key].trim()) && value) fields[key] = String(value)
     })
+    const civilStatusField = `${person}CivilStatus`
+    if (fields[civilStatusField] && !isValidCivilStatus(fields[civilStatusField], fields[`${person}Citizenship`])) {
+      fields[civilStatusField] = ''
+    }
 
     const hasNameParts = [`${person}FirstName`, `${person}LastName`]
       .some((key) => fields[key]?.trim())
@@ -87,14 +73,19 @@ function getSectionFields(fields, person, section) {
     .map((key) => [key, key.replace(new RegExp(`^${person}`, 'i'), '')])
 }
 
-function getFieldOptions(key) {
+function getFieldOptions(key, values) {
   const suffix = key.replace(/^(groom|bride)/, '')
   if (suffix === 'Suffix') return ['Jr.', 'Sr.', 'II', 'III']
   if (suffix === 'Gender') return ['Male', 'Female']
-  if (suffix === 'CivilStatus') return ['Single', 'Divorced', 'Widowed', 'Separated']
+  if (suffix === 'CivilStatus') {
+    const person = /^(groom|bride)/.exec(key)?.[1]
+    return getCivilStatusOptions(person ? values[`${person}Citizenship`] : '')
+  }
+  if (/^(Father|Mother)Status$/.test(suffix)) return parentStatusOptions
   if (suffix === 'PreviouslyMarried') return ['Yes', 'No']
   if (suffix === 'DissolutionMethod') return ['Death of spouse', 'Divorce', 'Annulment', 'Legal separation', 'Other']
   if (suffix === 'Citizenship') return citizenshipOptions
+  if (suffix === 'Religion') return religionOptions
   return null
 }
 
@@ -103,6 +94,17 @@ export default function AdminApplicationEditor({ application, onSaved }) {
   const [isEditing, setIsEditing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [error, setError] = useState('')
+
+  function updateValue(key, value) {
+    const person = /^(groom|bride)Citizenship$/.exec(key)?.[1]
+    setValues((current) => {
+      const nextValues = { ...current, [key]: value }
+      if (person && !isValidCivilStatus(nextValues[`${person}CivilStatus`], value)) {
+        nextValues[`${person}CivilStatus`] = ''
+      }
+      return nextValues
+    })
+  }
 
   async function saveApplicantInformation(event) {
     event.preventDefault()
@@ -133,6 +135,9 @@ export default function AdminApplicationEditor({ application, onSaved }) {
       <summary>Edit applicant information</summary>
       {isEditing ? (
         <form className="admin-application-editor-form" onSubmit={saveApplicantInformation}>
+          <datalist id="wedrings-admin-religion-options">
+            {religionOptions.map((option) => <option key={option} value={option} />)}
+          </datalist>
           {Object.keys(values).length === 0 && <p>No applicant information was provided to edit.</p>}
           {['groom', 'bride'].map((person) => {
             const personFields = Object.keys(values).filter((key) => key.startsWith(person))
@@ -151,17 +156,23 @@ export default function AdminApplicationEditor({ application, onSaved }) {
                       <div className="admin-application-editor-fields">
                         {sectionFields.map(([key, fieldName]) => {
                           const value = values[key]
-                          const options = getFieldOptions(key)
-                          const choices = options && value && !options.includes(value)
+                          const options = getFieldOptions(key, values)
+                          const choices = options && !key.endsWith('CivilStatus') && value && !options.includes(value)
                             ? [...options, value]
                             : options
                           return (
                             <label key={key}>
                               {formatFieldLabel(fieldName)}
-                              {choices ? (
-                                <select
+                              {fieldName === 'Religion' ? (
+                                <input
+                                  list="wedrings-admin-religion-options"
                                   value={value}
                                   onChange={(event) => setValues((current) => ({ ...current, [key]: event.target.value }))}
+                                />
+                              ) : choices ? (
+                                <select
+                                  value={value}
+                                  onChange={(event) => updateValue(key, event.target.value)}
                                 >
                                   <option value="">Select</option>
                                   {choices.map((option) => <option key={option} value={option}>{option}</option>)}

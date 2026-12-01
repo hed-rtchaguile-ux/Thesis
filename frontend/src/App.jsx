@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import './App.css'
 import logoImage from './assets/wedrings-mark-small.png'
@@ -17,6 +17,52 @@ const PasswordRecoveryPage = lazy(() => import('./pages/login/PasswordRecoveryPa
 
 function PageLoadingFallback() {
   return <div className="page-loading" role="status">Loading page...</div>
+}
+
+function OfflineNotice() {
+  const [offline, setOffline] = useState(() => !navigator.onLine)
+  const [pending, setPending] = useState(0)
+  const [syncError, setSyncError] = useState('')
+
+  useEffect(() => {
+    const handleOffline = () => setOffline(true)
+    const handleOnline = () => setOffline(false)
+    const handleSyncFailure = (event) => setSyncError(event.detail?.message || 'Some saved changes need attention.')
+    const handleSyncSuccess = () => setSyncError('')
+    const handleQueueChange = () => {
+      import('./offlineQueue').then(({ getQueuedMutations }) => {
+        return getQueuedMutations()
+      }).then((items) => setPending(items.length)).catch((error) => {
+        console.error('Unable to check saved offline changes:', error)
+        setSyncError('Unable to check saved offline changes on this device.')
+      })
+    }
+
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('wedrings:offline-queue-changed', handleQueueChange)
+    window.addEventListener('wedrings:queue-item-failed', handleSyncFailure)
+    window.addEventListener('wedrings:queue-item-synced', handleSyncSuccess)
+    handleQueueChange()
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('wedrings:offline-queue-changed', handleQueueChange)
+      window.removeEventListener('wedrings:queue-item-failed', handleSyncFailure)
+      window.removeEventListener('wedrings:queue-item-synced', handleSyncSuccess)
+    }
+  }, [])
+
+  if (!offline && pending === 0 && !syncError) return null
+
+  return (
+    <div className={`offline-notice ${offline ? '' : 'sync-notice'}`} role="status" aria-live="polite">
+      <strong>{syncError ? 'Some saved changes need attention' : offline ? 'No internet connection' : 'Uploading saved changes'}</strong>
+      <span>{syncError || (offline
+        ? `${pending > 0 ? `${pending} change${pending === 1 ? '' : 's'} queued. ` : ''}You can complete the application form and attach PDF documents offline. They are saved on this device and will upload when internet returns; appointment availability is confirmed during sync.`
+        : `${pending} pending change${pending === 1 ? '' : 's'} remaining.`)}</span>
+    </div>
+  )
 }
 
 function ApplicantLayout() {
@@ -103,6 +149,7 @@ function ApplicantLayout() {
 function App() {
   return (
     <AuthProvider>
+      <OfflineNotice />
       <Suspense fallback={<PageLoadingFallback />}>
         <Routes>
           <Route path="/" element={<Navigate to="/login" replace />} />
@@ -138,6 +185,8 @@ function App() {
             <Route path="/superadmin/profile" element={<ApplicantProfile />} />
             <Route path="/superadmin/appointments" element={<SuperAdminDashboard />} />
             <Route path="/superadmin/reports" element={<SuperAdminDashboard />} />
+            <Route path="/superadmin/staff-accounts" element={<SuperAdminDashboard />} />
+            <Route path="/superadmin/backups" element={<SuperAdminDashboard />} />
           </Route>
 
           <Route path="*" element={<Navigate to="/login" replace />} />

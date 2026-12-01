@@ -1,0 +1,213 @@
+.backup-recovery {
+  display: grid;
+  gap: 22px;
+  padding: 8px 0 24px;
+}
+
+.backup-recovery-heading,
+.backup-section-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.backup-recovery-heading h2 {
+  margin: 5px 0 8px;
+  color: #23352a;
+  font-size: 24px;
+}
+
+.backup-recovery-heading p,
+.backup-section-heading p,
+.backup-restore-section > div p {
+  margin: 0;
+  color: #667167;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.backup-create-button,
+.backup-download-button,
+.backup-refresh-button,
+.backup-restore-button {
+  min-height: 40px;
+  padding: 9px 14px;
+  border: 1px solid #536a58;
+  border-radius: 7px;
+  background: #536a58;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.backup-refresh-button {
+  border-color: #c9d1c9;
+  background: #fff;
+  color: #344638;
+}
+
+.backup-restore-button {
+  border-color: #a64c43;
+  background: #a64c43;
+}
+
+.backup-create-button:disabled,
+.backup-download-button:disabled,
+.backup-refresh-button:disabled,
+.backup-restore-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.58;
+}
+
+.backup-feedback,
+.backup-security-note {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #c8d7c8;
+  border-radius: 7px;
+  background: #f3f8f2;
+  color: #36573b;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.backup-feedback.error {
+  border-color: #e0b6b0;
+  background: #fff6f4;
+  color: #974239;
+}
+
+.backup-schedule-card {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.backup-schedule-card > div,
+.backup-list-section,
+.backup-restore-section {
+  padding: 16px;
+  border: 1px solid #e0e5df;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.backup-schedule-card > div {
+  display: grid;
+  gap: 7px;
+}
+
+.backup-schedule-card span,
+.backup-file-field > span {
+  color: #68736a;
+  font-size: 12px;
+}
+
+.backup-schedule-card strong {
+  color: #263a2d;
+  font-size: 14px;
+}
+
+.backup-list-section,
+.backup-restore-section {
+  display: grid;
+  gap: 16px;
+}
+
+.backup-section-heading {
+  align-items: center;
+}
+
+.backup-section-heading h3,
+.backup-restore-section h3 {
+  margin: 0 0 5px;
+  color: #2f4033;
+  font-size: 16px;
+}
+
+.backup-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.backup-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid #edf0ec;
+  border-radius: 7px;
+}
+
+.backup-list li > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.backup-list li strong {
+  overflow-wrap: anywhere;
+  color: #344638;
+  font-size: 13px;
+}
+
+.backup-list li span,
+.backup-selected-file,
+.backup-empty-state {
+  margin: 0;
+  color: #758076;
+  font-size: 12px;
+}
+
+.backup-file-field,
+.backup-confirm-field {
+  display: grid;
+  gap: 8px;
+  color: #3a493d;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.backup-file-field input,
+.backup-confirm-field input {
+  width: 100%;
+  padding: 10px;
+  border: 1px solid #d6ddd5;
+  border-radius: 6px;
+  background: #fff;
+  color: #29362c;
+  font: inherit;
+}
+
+.backup-confirm-field strong {
+  letter-spacing: 0.08em;
+}
+
+.backup-security-note {
+  border-color: #e2e7df;
+  background: #f7f9f6;
+  color: #5b685d;
+}
+
+@media (max-width: 760px) {
+  .backup-recovery-heading,
+  .backup-section-heading {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .backup-schedule-card {
+    grid-template-columns: 1fr;
+  }
+
+  .backup-list li {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}

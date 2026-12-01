@@ -257,6 +257,17 @@
   flex-direction: column;
 }
 
+.offline-queued-message {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid #8fb09e;
+  border-radius: 8px;
+  background: #edf8f1;
+  color: #315443;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .stepper {
   display: flex;
   align-items: center;
@@ -393,6 +404,12 @@
 
 .field-error {
   color: #b14d4d;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.field-hint {
+  color: #707b99;
   font-size: 11px;
   line-height: 1.3;
 }
@@ -587,6 +604,95 @@
 
 .document-upload-wrapper {
   margin-top: 6px;
+}
+
+.returning-applicant-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 12px;
+}
+
+.returning-applicant-search button {
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid #53689f;
+  border-radius: 7px;
+  background: #ffffff;
+  color: #33436d;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.returning-applicant-search button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.returning-applicant-search-message {
+  margin: 0;
+  color: #59657f;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.returning-applicant-search-message.found {
+  color: #286343;
+}
+
+.returning-applicant-search-message.error {
+  color: #a33a32;
+}
+
+.postal-code-lookup-message {
+  display: block;
+  margin-top: 4px;
+  color: #59657f;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.postal-code-lookup-message.filled {
+  color: #286343;
+}
+
+.postal-code-lookup-message.not-found {
+  color: #8a5b18;
+}
+
+.parental-form-download {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid rgba(147, 157, 181, 0.34);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.7);
+  color: #2f3850;
+  font-size: 13px;
+}
+
+.parental-form-download a {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  background: #1d2440;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.parental-form-download a:hover {
+  background: #303b63;
 }
 
 .document-grid {
@@ -948,6 +1054,18 @@
   }
 }
 
+@media (max-width: 560px) {
+  .parental-form-download {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .parental-form-download a {
+    width: 100%;
+    box-sizing: border-box;
+  }
+}
+
 @media print {
   body {
     background: #ffffff;
@@ -1241,6 +1359,21 @@
 .review-summary {
   display: grid;
   gap: 16px;
+}
+
+.registration-license-validity-note {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #e8cf8a;
+  border-radius: 8px;
+  background: #fff9e8;
+  color: #5f4b1f;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.registration-license-validity-note strong {
+  color: #493811;
 }
 
 .review-summary-header h2 {

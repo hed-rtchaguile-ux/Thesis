@@ -1,24 +1,72 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { getAllMunicipalities, getAllProvinces, getBarangaysByMunicipality, getMunicipalitiesByProvince } from '@aivangogh/ph-address'
+import {
+  getAllMunicipalities,
+  getAllProvinces,
+  getBarangaysByMunicipality,
+  getLocationsByPostalCode,
+  getMunicipalitiesByProvince,
+  getMunicipalityByCode,
+  getProvinceByCode,
+} from '@aivangogh/ph-address'
 import { apiFetch, useAuth } from '../auth'
-import { appointmentTimeOptions, formatAppointmentTime } from '../../appointmentTimeSlots'
-import { getParentalRequirement } from '../../parentalRequirements'
+import { citizenshipOptions, religionOptions } from '../../applicationFieldOptions'
+import { appointmentTimeOptions, formatAppointmentRange } from '../../appointmentTimeSlots'
+import { getCivilStatusOptions, isFilipinoCitizen, isValidCivilStatus } from '../../civilStatus'
+import { getAgeFromDateParts, getParentalRequirement } from '../../parentalRequirements'
+import AppointmentCalendar from '../../appointments/AppointmentCalendar'
+import { getLocalAppointmentDateError } from '../../appointments/appointmentRules'
 import './ApplicantRegistration.css'
 
 const stepLabels = ['Groom Info', 'Bride Info', 'Appointment', 'Payment', 'Review']
-const personStepLabels = ['Name', 'Birth details', 'Residence & contact', 'Marital history', 'Father details', 'Mother details', 'Person who gave advice', 'Documents']
+const personStepLabels = ['Name', 'Birth details', 'Residence & contact', 'Marital history', 'Father status & details', 'Mother status & details', 'Person who gave consent/advice', 'Documents']
 const MAX_DOCUMENT_FILE_BYTES = 20 * 1024 * 1024
 const MAX_TOTAL_DOCUMENT_BYTES = 50 * 1024 * 1024
-const MAX_COMPRESSED_IMAGE_BYTES = 2 * 1024 * 1024
 const FIXED_PAYMENT_METHOD = 'Over the counter (Cash)'
 const FIXED_PAYMENT_AMOUNT = '₱ 250.00'
 const REGISTRATION_DRAFT_TTL = 24 * 60 * 60 * 1000
+const RETURNING_APPLICANT_FIELDS = [
+  'FirstName',
+  'MiddleName',
+  'LastName',
+  'Suffix',
+  'Dob',
+  'DobDay',
+  'DobMonth',
+  'DobYear',
+  'BirthPlaceCity',
+  'BirthPlaceProvince',
+  'BirthPlaceCountry',
+  'Gender',
+  'Citizenship',
+  'CivilStatus',
+  'Religion',
+  'ResidenceHouseNo',
+  'ResidenceStreet',
+  'ResidenceBarangay',
+  'ResidenceCity',
+  'ResidenceProvince',
+  'ResidenceCountry',
+  'ResidenceZipCode',
+  'Mobile',
+  'Email',
+  'FatherFirstName',
+  'FatherMiddleName',
+  'FatherLastName',
+  'MotherMaidenFirstName',
+  'MotherMaidenMiddleName',
+  'MotherMaidenLastName',
+]
 let registrationDraftDatabasePromise
 function getDataUrlSize(dataUrl) {
   const base64 = dataUrl.split(',')[1] || ''
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
   return Math.floor((base64.length * 3) / 4) - padding
+}
+
+function areBothParentsDeceased(form, applicant) {
+  return form[`${applicant}FatherStatus`] === 'Deceased'
+    && form[`${applicant}MotherStatus`] === 'Deceased'
 }
 
 function readFileAsDataUrl(file) {
@@ -30,37 +78,28 @@ function readFileAsDataUrl(file) {
   })
 }
 
-async function compressDocumentImage(file) {
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) return file
-
-  const bitmap = await createImageBitmap(file)
-  try {
-    const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Unable to process this photo.')
-    context.fillStyle = '#ffffff'
-    context.fillRect(0, 0, canvas.width, canvas.height)
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-
-    let compressedBlob
-    for (const quality of [0.82, 0.72, 0.62, 0.52]) {
-      compressedBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
-      if (!compressedBlob) throw new Error('Unable to compress this photo.')
-      if (compressedBlob.size <= MAX_COMPRESSED_IMAGE_BYTES) break
-    }
-
-    if (compressedBlob.size >= file.size) return file
-    const fileName = file.name.replace(/\.[^.]+$/, '') || 'application-photo'
-    return new File([compressedBlob], `${fileName}.jpg`, {
-      type: 'image/jpeg',
-      lastModified: Date.now(),
-    })
-  } finally {
-    bitmap.close()
-  }
+function createSamplePdfDataUrl() {
+  const streamContent = 'BT /F1 12 Tf 25 60 Td (SAMPLE ONLY - NOT A REAL DOCUMENT) Tj ET'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${streamContent.length} >>\nstream\n${streamContent}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets = [0]
+  objects.forEach((object, index) => {
+    offsets.push(pdf.length)
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+  })
+  const xrefOffset = pdf.length
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  offsets.slice(1).forEach((offset) => {
+    pdf += `${String(offset).padStart(10, '0')} 00000 n \n`
+  })
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`
+  return `data:application/pdf;base64,${btoa(pdf)}`
 }
 
 const documentFields = {
@@ -69,39 +108,18 @@ const documentFields = {
     { key: 'certificateOfNoMarriageGroom', label: 'CENOMAR (Groom) *' },
     { key: 'validIdGroom', label: 'Government Valid ID (Groom) *' },
     { key: 'barangayClearanceGroom', label: 'Barangay Clearance / Residency (Groom) *' },
-    { key: 'additionalRequirementGroom', label: 'CEDULA (Groom)' },
+    { key: 'additionalRequirementGroom', label: 'CEDULA (Groom) (Optional)' },
   ],
   bride: [
     { key: 'birthCertificateBride', label: 'PSA Birth Certificate (Bride) *' },
     { key: 'certificateOfNoMarriageBride', label: 'CENOMAR (Bride) *' },
     { key: 'validIdBride', label: 'Government Valid ID (Bride) *' },
     { key: 'barangayClearanceBride', label: 'Barangay Clearance / Residency (Bride) *' },
-    { key: 'additionalRequirementBride', label: 'CEDULA (Bride)' },
+    { key: 'additionalRequirementBride', label: 'CEDULA (Bride) (Optional)' },
   ],
 }
 
-const formDropdownOptions = {
-  citizenship: [
-    'Filipino',
-    'American',
-    'Australian',
-    'British',
-    'Canadian',
-    'Chinese',
-    'French',
-    'German',
-    'Indian',
-    'Indonesian',
-    'Italian',
-    'Japanese',
-    'Korean',
-    'Malaysian',
-    'Singaporean',
-    'Spanish',
-    'Thai',
-    'Vietnamese',
-  ],
-}
+const formDropdownOptions = { citizenship: citizenshipOptions }
 
 const countryMetadataImport = () => import('countrycitystatejson/countries')
 const cityDataImport = () => import('countrycitystatejson/client')
@@ -139,6 +157,10 @@ function validateLocationFields(errors, form, locationBase, required = false) {
   })
 }
 
+const marriageBannsPhotoFields = [
+  { key: 'couplePhotoBanns', label: 'Couple Photo for Marriage Banns *' },
+]
+
 function getApplicantDocumentFields(form, applicant) {
   const applicantLabel = applicant === 'groom' ? 'Groom' : 'Bride'
   const fields = []
@@ -149,23 +171,14 @@ function getApplicantDocumentFields(form, applicant) {
   const requiresCourtDecree = ['divorce', 'annulment'].includes(dissolutionMethod)
     || ['divorced', 'annulled'].includes(civilStatus)
   const requiresDeathCertificate = civilStatus === 'widowed' || dissolutionMethod === 'death of spouse'
-  const requiresLegalCapacity = (citizenship !== '' && citizenship !== 'filipino')
+  const requiresLegalCapacity = (citizenship !== '' && !isFilipinoCitizen(citizenship))
     || (residenceCountry !== '' && residenceCountry !== 'philippines')
-  const day = Number(form[`${applicant}DobDay`] || 0)
-  const month = Number(form[`${applicant}DobMonth`] || 0)
-  const year = Number(form[`${applicant}DobYear`] || 0)
-  const birthDate = new Date(year, month - 1, day)
-  const today = new Date()
-  const isValidBirthDate = day > 0
-    && month > 0
-    && year > 0
-    && birthDate.getFullYear() === year
-    && birthDate.getMonth() === month - 1
-    && birthDate.getDate() === day
-    && birthDate < today
-  let age = isValidBirthDate ? today.getFullYear() - birthDate.getFullYear() : null
-  if (age !== null && (today.getMonth() < birthDate.getMonth()
-    || (today.getMonth() === birthDate.getMonth() && today.getDate() < birthDate.getDate()))) age -= 1
+  const requiresPhilippineCitizenshipProof = ['naturalized filipino', 'dual citizen'].includes(citizenship)
+  const age = getAgeFromDateParts(
+    form[`${applicant}DobDay`],
+    form[`${applicant}DobMonth`],
+    form[`${applicant}DobYear`],
+  )
 
   if (requiresCourtDecree) {
     fields.push({
@@ -188,19 +201,36 @@ function getApplicantDocumentFields(form, applicant) {
     })
   }
 
+  if (requiresPhilippineCitizenshipProof) {
+    const citizenshipLabel = citizenship === 'naturalized filipino' ? 'Naturalized Filipino' : 'Dual Citizen'
+    fields.push({
+      key: `philippineCitizenshipProof${applicantLabel}`,
+      label: `Proof of Philippine Citizenship (${citizenshipLabel}) (${applicantLabel}) *`,
+    })
+  }
+
   const parentalRequirement = getParentalRequirement(age)
+  const bothParentsDeceased = areBothParentsDeceased(form, applicant)
   if (parentalRequirement === 'consent') {
     fields.push({
-      key: `parentalConsent${applicantLabel}`,
-      label: `Parental Consent (Photo) (${applicantLabel}) *`,
-      accept: 'image/*',
+      key: `${bothParentsDeceased ? 'guardianConsent' : 'parentalConsent'}${applicantLabel}`,
+      label: `${bothParentsDeceased ? 'Consent of Nearest of Kin / Guardian' : 'Parental Consent'} (Photo) (${applicantLabel}) *`,
+      accept: 'application/pdf,.pdf',
     })
   }
 
   if (parentalRequirement === 'advice') {
     fields.push({
-      key: `parentalAdvice${applicantLabel}`,
-      label: `Parental Advice (${applicantLabel}) *`,
+      key: `${bothParentsDeceased ? 'guardianAdvice' : 'parentalAdvice'}${applicantLabel}`,
+      label: `${bothParentsDeceased ? 'Advice of Nearest of Kin / Guardian' : 'Parental Advice'} (${applicantLabel}) *`,
+    })
+  }
+
+  if (bothParentsDeceased && parentalRequirement) {
+    fields.push({
+      key: `guardianAffidavit${applicantLabel}`,
+      label: `Affidavit of Nearest of Kin / Guardian (${applicantLabel}) *`,
+      accept: 'application/pdf,.pdf',
     })
   }
 
@@ -227,6 +257,7 @@ const initialForm = {
   groomResidenceCity: '',
   groomResidenceProvince: '',
   groomResidenceCountry: '',
+  groomResidenceZipCode: '',
   groomReligion: '',
   groomCivilStatus: '',
   groomFullName: '',
@@ -236,7 +267,9 @@ const initialForm = {
   groomPlaceOfBirth: '',
   groomResidence: '',
   groomFatherName: '',
+  groomFatherStatus: '',
   groomMotherMaidenName: '',
+  groomMotherStatus: '',
   groomFatherFirstName: '',
   groomFatherMiddleName: '',
   groomFatherLastName: '',
@@ -247,6 +280,7 @@ const initialForm = {
   groomFatherResidenceCity: '',
   groomFatherResidenceProvince: '',
   groomFatherResidenceCountry: '',
+  groomFatherResidenceZipCode: '',
   groomMotherMaidenFirstName: '',
   groomMotherMaidenMiddleName: '',
   groomMotherMaidenLastName: '',
@@ -257,6 +291,7 @@ const initialForm = {
   groomMotherResidenceCity: '',
   groomMotherResidenceProvince: '',
   groomMotherResidenceCountry: '',
+  groomMotherResidenceZipCode: '',
   groomAdvisorName: '',
   groomAdvisorRelationship: '',
   groomAdvisorCitizenship: '',
@@ -266,6 +301,7 @@ const initialForm = {
   groomAdvisorResidenceCity: '',
   groomAdvisorResidenceProvince: '',
   groomAdvisorResidenceCountry: '',
+  groomAdvisorResidenceZipCode: '',
   groomPreviouslyMarried: '',
   groomDissolutionMethod: '',
   groomDissolutionMethodOther: '',
@@ -300,6 +336,7 @@ const initialForm = {
   brideResidenceCity: '',
   brideResidenceProvince: '',
   brideResidenceCountry: '',
+  brideResidenceZipCode: '',
   brideReligion: '',
   brideCivilStatus: '',
   brideFullName: '',
@@ -309,7 +346,9 @@ const initialForm = {
   bridePlaceOfBirth: '',
   brideResidence: '',
   brideFatherName: '',
+  brideFatherStatus: '',
   brideMotherMaidenName: '',
+  brideMotherStatus: '',
   brideFatherFirstName: '',
   brideFatherMiddleName: '',
   brideFatherLastName: '',
@@ -320,6 +359,7 @@ const initialForm = {
   brideFatherResidenceCity: '',
   brideFatherResidenceProvince: '',
   brideFatherResidenceCountry: '',
+  brideFatherResidenceZipCode: '',
   brideMotherMaidenFirstName: '',
   brideMotherMaidenMiddleName: '',
   brideMotherMaidenLastName: '',
@@ -330,6 +370,7 @@ const initialForm = {
   brideMotherResidenceCity: '',
   brideMotherResidenceProvince: '',
   brideMotherResidenceCountry: '',
+  brideMotherResidenceZipCode: '',
   brideAdvisorName: '',
   brideAdvisorRelationship: '',
   brideAdvisorCitizenship: '',
@@ -339,6 +380,7 @@ const initialForm = {
   brideAdvisorResidenceCity: '',
   brideAdvisorResidenceProvince: '',
   brideAdvisorResidenceCountry: '',
+  brideAdvisorResidenceZipCode: '',
   bridePreviouslyMarried: '',
   brideDissolutionMethod: '',
   brideDissolutionMethodOther: '',
@@ -368,6 +410,20 @@ function getLocalDateInputValue() {
   const now = new Date()
   const localDate = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
   return localDate.toISOString().slice(0, 10)
+}
+
+function getLocalMonthInputValue(date = getLocalDateInputValue()) {
+  return date.slice(0, 7)
+}
+
+function getLatestLegalAgeBirthDateInputValue() {
+  const today = new Date()
+  const year = today.getFullYear() - 18
+  const month = today.getMonth()
+  const day = Math.min(today.getDate(), new Date(year, month + 1, 0).getDate())
+  const cutoff = new Date(year, month, day)
+  const localCutoff = new Date(cutoff.getTime() - cutoff.getTimezoneOffset() * 60000)
+  return localCutoff.toISOString().slice(0, 10)
 }
 
 function isValidPastOrPresentDate(value) {
@@ -422,7 +478,9 @@ function getSampleApplicantFields(prefix, details) {
     [`${prefix}PlaceOfBirth`]: 'Bangued, Abra, Philippines',
     [`${prefix}Residence`]: residence,
     [`${prefix}FatherName`]: 'Sample Father',
+    [`${prefix}FatherStatus`]: 'Alive',
     [`${prefix}MotherMaidenName`]: 'Sample Mother',
+    [`${prefix}MotherStatus`]: 'Alive',
     [`${prefix}FatherFirstName`]: 'Sample',
     [`${prefix}FatherMiddleName`]: 'Parent',
     [`${prefix}FatherLastName`]: 'Father',
@@ -513,6 +571,7 @@ export default function ApplicantRegistration() {
   const navigate = useNavigate()
   const displayName = user?.name || 'User'
   const initials = displayName.split(' ').map((namePart) => namePart[0]).join('').slice(0, 2).toUpperCase()
+  const draftUserEmail = String(user?.email || '').trim().toLowerCase()
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [step, setStep] = useState(1)
   const [personStep, setPersonStep] = useState(1)
@@ -531,23 +590,62 @@ export default function ApplicantRegistration() {
   const [appointmentSlots, setAppointmentSlots] = useState([])
   const [appointmentSlotsStatus, setAppointmentSlotsStatus] = useState('idle')
   const [appointmentSlotsRefresh, setAppointmentSlotsRefresh] = useState(0)
+  const [appointmentCalendarMonth, setAppointmentCalendarMonth] = useState(getLocalMonthInputValue())
+  const [appointmentCalendarRefresh, setAppointmentCalendarRefresh] = useState(0)
+  const [appointmentCalendarData, setAppointmentCalendarData] = useState(null)
+  const [appointmentCalendarStatus, setAppointmentCalendarStatus] = useState('idle')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isQueuedSubmission, setIsQueuedSubmission] = useState(false)
   const [submitError, setSubmitError] = useState('')
+  const [returningApplicantLookup, setReturningApplicantLookup] = useState({ person: '', status: 'idle', message: '' })
+  const [postalCodeLookups, setPostalCodeLookups] = useState({})
+  const returningApplicantLookupRequestRef = useRef(0)
   const fileInputRefs = useRef({})
   const countryMetadataPromiseRef = useRef(null)
   const cityDataModuleRef = useRef(null)
   const cityDataPromiseRef = useRef({})
+
+  useEffect(() => {
+    async function handleQueueItemSynced(event) {
+      if (event.detail?.resource !== '/api/applications') return
+      if (draftUserEmail) {
+        try {
+          await deleteRegistrationDraft(draftUserEmail)
+        } catch (error) {
+          console.error('Unable to clear the synced application draft:', error)
+        }
+      }
+      navigate('/applicant/dashboard', { replace: true })
+    }
+    function handleQueueItemFailed(event) {
+      if (event.detail?.resource !== '/api/applications') return
+      setIsQueuedSubmission(false)
+      setSubmitError(`${event.detail.message} Your saved application is still on this device. Review it and submit again after fixing the issue.`)
+    }
+
+    window.addEventListener('wedrings:queue-item-synced', handleQueueItemSynced)
+    window.addEventListener('wedrings:queue-item-failed', handleQueueItemFailed)
+    return () => {
+      window.removeEventListener('wedrings:queue-item-synced', handleQueueItemSynced)
+      window.removeEventListener('wedrings:queue-item-failed', handleQueueItemFailed)
+    }
+  }, [draftUserEmail, navigate])
 
   const currentTitle = stepLabels[step - 1]
   const isPersonInformationStep = step === 1 || step === 2
   const person = step === 1 ? 'groom' : 'bride'
   const personAge = getAgeFromDob(person)
   const parentalRequirement = getParentalRequirement(personAge)
+  const bothParentsDeceased = areBothParentsDeceased(form, person)
   const skipsAdvisorStep = personAge !== null && (personAge < 18 || parentalRequirement === null)
   const advisorStepTitle = parentalRequirement === 'consent'
-    ? 'Person Who Gave Parental Consent'
+    ? bothParentsDeceased
+      ? 'Nearest of Kin / Guardian Who Gave Consent'
+      : 'Person Who Gave Parental Consent'
     : parentalRequirement === 'advice'
-      ? 'Person Who Gave Parental Advice'
+      ? bothParentsDeceased
+        ? 'Nearest of Kin / Guardian Who Gave Advice'
+        : 'Person Who Gave Parental Advice'
       : 'Person Who Gave Consent or Advice'
   const displayedPersonStep = skipsAdvisorStep && personStep > 7 ? personStep - 1 : personStep
   const personStepCount = skipsAdvisorStep ? personStepLabels.length - 1 : personStepLabels.length
@@ -558,8 +656,7 @@ export default function ApplicantRegistration() {
   const groomDocumentFields = getApplicantDocumentFields(form, 'groom')
   const brideDocumentFields = getApplicantDocumentFields(form, 'bride')
   const personDocumentFields = person === 'groom' ? groomDocumentFields : brideDocumentFields
-  const allDocumentFields = [...groomDocumentFields, ...brideDocumentFields]
-  const draftUserEmail = String(user?.email || '').trim().toLowerCase()
+  const allDocumentFields = [...groomDocumentFields, ...brideDocumentFields, ...marriageBannsPhotoFields]
 
   useEffect(() => {
     let active = true
@@ -621,6 +718,45 @@ export default function ApplicantRegistration() {
 
   useEffect(() => {
     let active = true
+    if (!draftLoaded) return () => {
+      active = false
+    }
+
+    setAppointmentCalendarStatus('loading')
+    apiFetch(`/api/appointment-calendar?month=${encodeURIComponent(appointmentCalendarMonth)}`)
+      .then(async (response) => {
+        const result = await response.json()
+        if (!response.ok) throw new Error(result.message || 'Unable to load appointment calendar.')
+        if (!Array.isArray(result.days)) throw new Error('The appointment calendar response was invalid.')
+        return result
+      })
+      .then((result) => {
+        if (!active) return
+        setAppointmentCalendarData(result)
+        setAppointmentCalendarStatus('ready')
+        setValidationErrors((current) => ({ ...current, appointmentDate: '' }))
+      })
+      .catch((error) => {
+        if (!active) return
+        if (!navigator.onLine || error instanceof TypeError) {
+          setAppointmentCalendarStatus('offline')
+          return
+        }
+        setAppointmentCalendarStatus('error')
+        setValidationErrors((current) => ({ ...current, appointmentDate: error.message }))
+      })
+
+    return () => {
+      active = false
+    }
+  }, [appointmentCalendarMonth, appointmentCalendarRefresh, draftLoaded])
+
+  useEffect(() => {
+    if (form.appointmentDate) setAppointmentCalendarMonth(getLocalMonthInputValue(form.appointmentDate))
+  }, [form.appointmentDate])
+
+  useEffect(() => {
+    let active = true
     const appointmentDate = form.appointmentDate
     if (!draftLoaded || !appointmentDate) {
       setAppointmentSlots([])
@@ -637,12 +773,28 @@ export default function ApplicantRegistration() {
         const result = await response.json()
         if (!response.ok) throw new Error(result.message || 'Unable to load appointment availability.')
         if (!Array.isArray(result.slots)) throw new Error('The appointment availability response was invalid.')
-        return result.slots
+        return result
       })
-      .then((slots) => {
+      .then((result) => {
         if (!active) return
+        const slots = result.slots
         setAppointmentSlots(slots)
         setAppointmentSlotsStatus('ready')
+        setAppointmentCalendarData((currentData) => currentData?.month === appointmentDate.slice(0, 7)
+          ? {
+            ...currentData,
+            days: currentData.days.map((day) => day.date === appointmentDate
+              ? {
+                ...day,
+                ...result.dateAvailability,
+                available: result.dateAvailability.available && slots.some((slot) => slot.available),
+                disabledReason: result.dateAvailability.reason
+                  || (slots.every((slot) => !slot.available) ? 'fully-booked' : ''),
+                slots,
+              }
+              : day),
+          }
+          : currentData)
         setValidationErrors((current) => ({ ...current, appointmentTime: '' }))
         setForm((currentForm) => {
           if (currentForm.appointmentDate !== appointmentDate || !currentForm.appointmentTime) return currentForm
@@ -652,6 +804,12 @@ export default function ApplicantRegistration() {
       })
       .catch((error) => {
         if (!active) return
+        if (!navigator.onLine || error instanceof TypeError) {
+          setAppointmentSlotsStatus('offline')
+          setAppointmentSlots(appointmentTimeOptions.map((slot) => ({ ...slot, available: true })))
+          setValidationErrors((current) => ({ ...current, appointmentTime: '' }))
+          return
+        }
         setAppointmentSlotsStatus('error')
         setValidationErrors((current) => ({ ...current, appointmentTime: error.message }))
       })
@@ -710,16 +868,17 @@ export default function ApplicantRegistration() {
       paymentMethod: FIXED_PAYMENT_METHOD,
       paymentAmount: FIXED_PAYMENT_AMOUNT,
     }
-    const sampleImage = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420"><rect width="640" height="420" fill="#f3f5fa"/><rect x="24" y="24" width="592" height="372" rx="16" fill="white" stroke="#53689f" stroke-width="4"/><text x="320" y="190" text-anchor="middle" font-family="Arial" font-size="32" fill="#53689f">SAMPLE ONLY</text><text x="320" y="238" text-anchor="middle" font-family="Arial" font-size="20" fill="#53689f">NOT A REAL DOCUMENT</text></svg>')}`
+    const samplePdf = createSamplePdfDataUrl()
     const sampleDocuments = [
       ...getApplicantDocumentFields(sampleForm, 'groom'),
       ...getApplicantDocumentFields(sampleForm, 'bride'),
+      ...marriageBannsPhotoFields,
     ]
 
     setForm(sampleForm)
     setDocuments(Object.fromEntries(sampleDocuments.map(({ key }) => [
       key,
-      { name: `SAMPLE-${key}.svg`, type: 'image/svg+xml', dataUrl: sampleImage },
+      { name: `SAMPLE-${key}.pdf`, type: 'application/pdf', dataUrl: samplePdf },
     ])))
     setCustomDropdownFields({})
     setValidationErrors({})
@@ -775,7 +934,45 @@ export default function ApplicantRegistration() {
   }
 
   function updateField(field, value) {
+    const changedCountryField = /^(.*)Country$/.exec(field)
+    if (changedCountryField && value !== 'Philippines') {
+      const relatedZipField = `${changedCountryField[1]}ZipCode`
+      if (postalCodeLookups[relatedZipField]) {
+        setPostalCodeLookups((currentLookups) => ({
+          ...currentLookups,
+          [relatedZipField]: { status: 'idle', message: '', candidates: [] },
+        }))
+      }
+    }
+
+    const changedNameField = /^(groom|bride)(?:FirstName|MiddleName|LastName|Suffix)$/.exec(field)
+    if (changedNameField) {
+      returningApplicantLookupRequestRef.current += 1
+      setReturningApplicantLookup((currentLookup) => currentLookup.person === changedNameField[1]
+        ? { person: changedNameField[1], status: 'idle', message: '' }
+        : currentLookup)
+    }
+
     const previouslyMarriedField = /^(groom|bride)PreviouslyMarried$/.exec(field)
+    const changedCitizenship = /^(groom|bride)Citizenship$/.exec(field)
+    const changedCivilStatus = /^(groom|bride)CivilStatus$/.exec(field)
+    const changedParentStatus = /^(groom|bride)(Father|Mother)Status$/.exec(field)
+    const dissolutionFields = ['DissolutionMethod', 'DissolutionMethodOther', 'DissolutionPlace', 'DissolutionDate', 'DissolutionCity', 'DissolutionProvince', 'DissolutionCountry', 'DissolutionDay', 'DissolutionMonth', 'DissolutionYear']
+    const shouldResetDissolutionFields = changedCivilStatus
+      && (value === 'Widowed' || form[field] === 'Widowed')
+    const dissolutionFieldsToClear = shouldResetDissolutionFields
+      ? dissolutionFields.map((suffix) => `${changedCivilStatus[1]}${suffix}`)
+      : []
+    const parentDetailsToClear = changedParentStatus && value === 'Deceased'
+      ? (changedParentStatus[2] === 'Father'
+        ? ['FatherName', 'FatherFirstName', 'FatherMiddleName', 'FatherLastName', 'FatherCitizenship',
+          'FatherResidenceHouseNo', 'FatherResidenceStreet', 'FatherResidenceBarangay', 'FatherResidenceCity',
+          'FatherResidenceProvince', 'FatherResidenceCountry', 'FatherResidenceZipCode']
+        : ['MotherMaidenName', 'MotherMaidenFirstName', 'MotherMaidenMiddleName', 'MotherMaidenLastName',
+          'MotherMaidenCitizenship', 'MotherResidenceHouseNo', 'MotherResidenceStreet', 'MotherResidenceBarangay',
+          'MotherResidenceCity', 'MotherResidenceProvince', 'MotherResidenceCountry', 'MotherResidenceZipCode'])
+        .map((suffix) => `${changedParentStatus[1]}${suffix}`)
+      : []
     const locationFields = getLocationFields(field)
     const locationPart = ['Country', 'Province', 'City', 'Barangay'].find((part) => field.endsWith(part))
     const dependentLocationFields = locationFields
@@ -797,12 +994,32 @@ export default function ApplicantRegistration() {
           ? { [`${field.slice(0, -'DissolutionMethod'.length)}DissolutionMethodOther`]: '' }
           : {}),
       }
+      if (changedCitizenship) {
+        const civilStatusField = `${changedCitizenship[1]}CivilStatus`
+        if (!isValidCivilStatus(current[civilStatusField], value)) nextForm[civilStatusField] = ''
+      }
+      if (changedCivilStatus) {
+        const applicant = changedCivilStatus[1]
+        if (shouldResetDissolutionFields) {
+          dissolutionFieldsToClear.forEach((dissolutionField) => {
+            nextForm[dissolutionField] = ''
+          })
+        }
+        if (value === 'Widowed') {
+          nextForm[`${applicant}PreviouslyMarried`] = 'Yes'
+          nextForm[`${applicant}DissolutionMethod`] = 'Death of spouse'
+        } else if (current[field] === 'Widowed') {
+          nextForm[`${applicant}PreviouslyMarried`] = ''
+        }
+      }
+      parentDetailsToClear.forEach((parentField) => {
+        nextForm[parentField] = ''
+      })
       dependentLocationFields.forEach((dependentField) => {
         nextForm[dependentField] = ''
       })
 
       if (previouslyMarriedField && value === 'No') {
-        const dissolutionFields = ['DissolutionMethod', 'DissolutionMethodOther', 'DissolutionPlace', 'DissolutionDate', 'DissolutionCity', 'DissolutionProvince', 'DissolutionCountry', 'DissolutionDay', 'DissolutionMonth', 'DissolutionYear']
         dissolutionFields.forEach((suffix) => {
           nextForm[`${previouslyMarriedField[1]}${suffix}`] = ''
         })
@@ -818,13 +1035,239 @@ export default function ApplicantRegistration() {
         return nextFields
       })
     }
+    if (parentDetailsToClear.length > 0) {
+      setCustomDropdownFields((currentFields) => {
+        const nextFields = { ...currentFields }
+        parentDetailsToClear.forEach((parentField) => delete nextFields[parentField])
+        return nextFields
+      })
+      const parentZipField = parentDetailsToClear.find((parentField) => parentField.endsWith('ResidenceZipCode'))
+      if (parentZipField) {
+        setPostalCodeLookups((currentLookups) => ({
+          ...currentLookups,
+          [parentZipField]: { status: 'idle', message: '', candidates: [] },
+        }))
+      }
+    }
+    if (dissolutionFieldsToClear.length > 0) {
+      setCustomDropdownFields((currentFields) => {
+        const nextFields = { ...currentFields }
+        dissolutionFieldsToClear.forEach((dissolutionField) => delete nextFields[dissolutionField])
+        return nextFields
+      })
+    }
     const dateErrorField = /^(groom|bride)Dob(?:Day|Month|Year)$/.exec(field)?.[1]
-    setValidationErrors((current) => ({
-      ...current,
-      [field]: '',
-      ...(dateErrorField ? { [`${dateErrorField}Dob`]: '' } : {}),
-    }))
+    setValidationErrors((current) => {
+      const civilStatusErrorField = changedCitizenship ? `${changedCitizenship[1]}CivilStatus` : ''
+      const nextErrors = {
+        ...current,
+        [field]: '',
+        ...(civilStatusErrorField ? { [civilStatusErrorField]: '' } : {}),
+        ...(dateErrorField ? { [`${dateErrorField}Dob`]: '' } : {}),
+      }
+      parentDetailsToClear.forEach((parentField) => {
+        nextErrors[parentField] = ''
+      })
+      if (changedCivilStatus) {
+        nextErrors[`${changedCivilStatus[1]}PreviouslyMarried`] = ''
+        dissolutionFieldsToClear.forEach((dissolutionField) => {
+          nextErrors[dissolutionField] = ''
+        })
+      }
+      return nextErrors
+    })
     if (field === 'appointmentTime') setSubmitError('')
+  }
+
+  function getPostalCodeCandidates(postalCode) {
+    const normalizePlace = (value) => String(value || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+    const municipalities = getAllMunicipalities()
+    const candidates = new Map()
+
+    getLocationsByPostalCode(postalCode).forEach((location) => {
+      const municipality = location.municipalityCode
+        ? getMunicipalityByCode(location.municipalityCode)
+        : municipalities.find(({ name }) => normalizePlace(name) === normalizePlace(location.placeName))
+      if (!municipality) return
+
+      const mappedProvince = municipality.provinceCode === '1300000000'
+        ? philippinesNcrValue
+        : getProvinceByCode(municipality.provinceCode)?.name
+      const sourceProvinceName = String(location.provinceName || '').replace(/^Province of\s+/i, '')
+      const knownSourceProvince = getAllProvinces().find(({ name }) => (
+        normalizePlace(name) === normalizePlace(sourceProvinceName)
+      ))
+      const province = mappedProvince || (
+        location.regionName === 'Metro Manila'
+          ? philippinesNcrValue
+          : knownSourceProvince?.name || sourceProvinceName
+      )
+
+      candidates.set(municipality.psgcCode, { city: municipality.name, province })
+    })
+
+    return [...candidates.values()]
+  }
+
+  function applyPostalCodeCandidate(zipCodeField, candidate) {
+    const addressPrefix = zipCodeField.slice(0, -'ZipCode'.length)
+    const countryField = `${addressPrefix}Country`
+    const provinceField = `${addressPrefix}Province`
+    const cityField = `${addressPrefix}City`
+    const knownProvince = candidate.province === philippinesNcrValue
+      || getAllProvinces().some(({ name }) => name === candidate.province)
+
+    updateField(countryField, 'Philippines')
+    updateField(provinceField, candidate.province)
+    updateField(cityField, candidate.city)
+    setCustomDropdownFields((currentFields) => {
+      const nextFields = { ...currentFields }
+      delete nextFields[countryField]
+      delete nextFields[cityField]
+      if (knownProvince) delete nextFields[provinceField]
+      else nextFields[provinceField] = true
+      return nextFields
+    })
+  }
+
+  function handlePostalCodeChange(field, value) {
+    const postalCode = value.replace(/\D/g, '').slice(0, 4)
+    const previousLookup = postalCodeLookups[field]
+    const addressPrefix = field.slice(0, -'ZipCode'.length)
+    if (previousLookup?.status === 'filled' && postalCode !== form[field]) {
+      updateField(`${addressPrefix}Province`, '')
+    }
+    updateField(field, postalCode)
+
+    if (postalCode.length !== 4) {
+      setPostalCodeLookups((currentLookups) => ({
+        ...currentLookups,
+        [field]: { status: 'idle', message: '', candidates: [] },
+      }))
+      return
+    }
+
+    const addressCountry = form[`${addressPrefix}Country`]
+    if (addressCountry && addressCountry !== 'Philippines') {
+      setPostalCodeLookups((currentLookups) => ({
+        ...currentLookups,
+        [field]: {
+          status: 'not-applicable',
+          message: 'Automatic lookup is for Philippine ZIP codes. Enter the municipality manually.',
+          candidates: [],
+        },
+      }))
+      return
+    }
+
+    const candidates = getPostalCodeCandidates(postalCode)
+    if (candidates.length === 1) {
+      applyPostalCodeCandidate(field, candidates[0])
+      setPostalCodeLookups((currentLookups) => ({
+        ...currentLookups,
+        [field]: {
+          status: 'filled',
+          message: `Municipality filled: ${candidates[0].city}.`,
+          candidates,
+        },
+      }))
+      return
+    }
+
+    setPostalCodeLookups((currentLookups) => ({
+      ...currentLookups,
+      [field]: candidates.length > 1
+        ? {
+          status: 'ambiguous',
+          message: 'This ZIP code covers multiple municipalities. Choose the correct one.',
+          candidates,
+        }
+        : {
+          status: 'not-found',
+          message: 'No municipality match found. Enter the address manually.',
+          candidates: [],
+        },
+    }))
+  }
+
+  async function searchReturningApplicant() {
+    const fullName = [
+      form[`${person}FirstName`],
+      form[`${person}MiddleName`],
+      form[`${person}LastName`],
+      form[`${person}Suffix`],
+    ].filter(Boolean).join(' ').trim()
+    if (!fullName) return
+
+    const requestId = returningApplicantLookupRequestRef.current + 1
+    returningApplicantLookupRequestRef.current = requestId
+    setReturningApplicantLookup({ person, status: 'loading', message: 'Searching your previous applications...' })
+
+    try {
+      const response = await apiFetch(`/api/applications/returning-applicant?name=${encodeURIComponent(fullName)}`)
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.message || 'Unable to search previous applications.')
+      if (requestId !== returningApplicantLookupRequestRef.current) return
+      if (!result.found) {
+        setReturningApplicantLookup({
+          person,
+          status: 'not-found',
+          message: 'No previous application with this name was found under your account.',
+        })
+        return
+      }
+
+      const matchedFields = Object.fromEntries(RETURNING_APPLICANT_FIELDS
+        .filter((field) => result.fields?.[field] !== undefined && result.fields[field] !== null)
+        .map((field) => [`${person}${field}`, String(result.fields[field])]))
+      if (!matchedFields[`${person}DobDay`] && result.fields?.Dob) {
+        const monthDayYear = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(result.fields.Dob)
+        const yearMonthDay = /^(\d{4})-(\d{2})-(\d{2})$/.exec(result.fields.Dob)
+        if (monthDayYear) {
+          matchedFields[`${person}DobMonth`] = monthDayYear[1]
+          matchedFields[`${person}DobDay`] = monthDayYear[2]
+          matchedFields[`${person}DobYear`] = monthDayYear[3]
+        } else if (yearMonthDay) {
+          matchedFields[`${person}DobYear`] = yearMonthDay[1]
+          matchedFields[`${person}DobMonth`] = yearMonthDay[2]
+          matchedFields[`${person}DobDay`] = yearMonthDay[3]
+        }
+      }
+      const matchedName = [
+        matchedFields[`${person}FirstName`],
+        matchedFields[`${person}MiddleName`],
+        matchedFields[`${person}LastName`],
+        matchedFields[`${person}Suffix`],
+      ].filter(Boolean).join(' ')
+      matchedFields[`${person}FullName`] = matchedName
+      if (matchedFields[`${person}DobDay`] && matchedFields[`${person}DobMonth`] && matchedFields[`${person}DobYear`]) {
+        matchedFields[`${person}Dob`] = `${matchedFields[`${person}DobMonth`]}/${matchedFields[`${person}DobDay`]}/${matchedFields[`${person}DobYear`]}`
+      }
+
+      setForm((currentForm) => ({ ...currentForm, ...matchedFields }))
+      setValidationErrors((currentErrors) => {
+        const nextErrors = { ...currentErrors }
+        Object.keys(matchedFields).forEach((field) => {
+          nextErrors[field] = ''
+        })
+        return nextErrors
+      })
+      setReturningApplicantLookup({
+        person,
+        status: 'found',
+        message: 'Previous details found and filled in. Please review them before continuing.',
+      })
+    } catch (error) {
+      if (requestId !== returningApplicantLookupRequestRef.current) return
+      setReturningApplicantLookup({
+        person,
+        status: 'error',
+        message: error.message || 'Unable to search previous applications.',
+      })
+    }
   }
 
   function renderDropdownField(field, label, optionKey, className = '', style) {
@@ -885,7 +1328,7 @@ export default function ApplicantRegistration() {
       options = selectedMunicipality
         ? getBarangaysByMunicipality(selectedMunicipality.psgcCode).map(({ name }) => name)
         : []
-    } else options = formDropdownOptions[optionKey]
+    } else options = formDropdownOptions[optionKey] || []
 
     const isBarangayUnavailable = optionKey === 'barangay'
       && form[locationFields?.country] !== 'Philippines'
@@ -989,27 +1432,11 @@ export default function ApplicantRegistration() {
   }
 
   function getAgeFromDob(prefix) {
-    const day = Number(form[`${prefix}DobDay`] || 0)
-    const month = Number(form[`${prefix}DobMonth`] || 0)
-    const year = Number(form[`${prefix}DobYear`] || 0)
-
-    if (!day || !month || !year) return null
-
-    const birthDate = new Date(year, month - 1, day)
-    if (birthDate.getFullYear() !== year || birthDate.getMonth() !== month - 1 || birthDate.getDate() !== day) return null
-
-    const today = new Date()
-    today.setHours(0, 0, 0, 0)
-    if (birthDate >= today) return null
-
-    let age = today.getFullYear() - birthDate.getFullYear()
-    const monthDiff = today.getMonth() - birthDate.getMonth()
-
-    if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDate.getDate())) {
-      age -= 1
-    }
-
-    return age
+    return getAgeFromDateParts(
+      form[`${prefix}DobDay`],
+      form[`${prefix}DobMonth`],
+      form[`${prefix}DobYear`],
+    )
   }
 
   function getDateOfBirthInputValue(prefix) {
@@ -1119,7 +1546,9 @@ export default function ApplicantRegistration() {
     }
 
     if (currentPersonStep === 2) {
-      if (getAgeFromDob(prefix) === null) errors[`${prefix}Dob`] = 'Enter a valid past date.'
+      const age = getAgeFromDob(prefix)
+      if (age === null) errors[`${prefix}Dob`] = 'Enter a valid past date.'
+      else if (age < 18) errors[`${prefix}Dob`] = 'Applicants must be at least 18 years old to marry.'
       if (!form[`${prefix}Gender`]) errors[`${prefix}Gender`] = 'Select a gender.'
       validateLocationFields(errors, form, `${prefix}BirthPlace`, true)
     }
@@ -1136,8 +1565,9 @@ export default function ApplicantRegistration() {
       validateLocationFields(errors, form, `${prefix}Residence`, true)
     }
 
-    if (currentPersonStep === 4 && form[`${prefix}PreviouslyMarried`] === 'Yes') {
-      if (form[`${prefix}DissolutionMethod`] === 'Other'
+    const isWidowed = form[`${prefix}CivilStatus`] === 'Widowed'
+    if (currentPersonStep === 4 && (isWidowed || form[`${prefix}PreviouslyMarried`] === 'Yes')) {
+      if (!isWidowed && form[`${prefix}DissolutionMethod`] === 'Other'
         && !String(form[`${prefix}DissolutionMethodOther`] || '').trim()) {
         errors[`${prefix}DissolutionMethodOther`] = 'Describe how the marriage was dissolved.'
       }
@@ -1148,13 +1578,19 @@ export default function ApplicantRegistration() {
       }
     }
 
-    if (currentPersonStep === 4 && !form[`${prefix}PreviouslyMarried`]) {
+    if (currentPersonStep === 4 && !isWidowed && !form[`${prefix}PreviouslyMarried`]) {
       errors[`${prefix}PreviouslyMarried`] = 'Select Yes or No to continue.'
     }
 
     if (currentPersonStep === 5 || currentPersonStep === 6) {
       const relative = currentPersonStep === 5 ? 'Father' : 'Mother'
-      validateLocationFields(errors, form, `${prefix}${relative}Residence`)
+      const statusField = `${prefix}${relative}Status`
+      if (!['Alive', 'Deceased'].includes(form[statusField])) {
+        errors[statusField] = `Select whether the ${relative.toLowerCase()} is alive or deceased.`
+      }
+      if (form[statusField] === 'Alive') {
+        validateLocationFields(errors, form, `${prefix}${relative}Residence`)
+      }
     }
 
     if (currentPersonStep === 7) {
@@ -1180,10 +1616,15 @@ export default function ApplicantRegistration() {
     }
 
     if (currentPersonStep === 8) {
-      personDocumentFields.filter(({ label }) => label.endsWith('*')).forEach(({ key }) => {
-        if (!documents[key]) errors[key] = 'This document is required.'
-      })
-      personDocumentFields.forEach(({ key }) => {
+      personDocumentFields.forEach(({ key, label }) => {
+        const document = documents[key]
+        if (label.endsWith('*') && !document) {
+          errors[key] = 'This document is required.'
+        }
+        if (document) {
+          const dataUrl = typeof document === 'string' ? document : document.dataUrl
+          if (!/^data:application\/pdf;base64,/.test(dataUrl || '')) errors[key] = 'PDF file only.'
+        }
         if (processingDocuments[key]) errors[key] = 'Wait for the file to finish processing.'
       })
     }
@@ -1196,19 +1637,37 @@ export default function ApplicantRegistration() {
 
     if (currentStep === 3) {
       const appointmentDate = form.appointmentDate
-      const parsedAppointmentDate = new Date(`${appointmentDate}T00:00:00`)
-      const today = new Date()
-      today.setHours(0, 0, 0, 0)
-
+      const parsedAppointmentDate = new Date(`${appointmentDate}T00:00:00Z`)
       if (!/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate)
         || Number.isNaN(parsedAppointmentDate.getTime())
-        || parsedAppointmentDate < today) {
-        errors.appointmentDate = 'Choose a valid date that is not in the past.'
+        || parsedAppointmentDate.toISOString().slice(0, 10) !== appointmentDate) {
+        errors.appointmentDate = 'Choose a valid appointment date.'
+      } else {
+        const selectedDay = appointmentCalendarData?.days?.find((day) => day.date === appointmentDate)
+        const minimumDate = appointmentCalendarData?.minimumDate
+          || (() => {
+            const date = new Date(`${getLocalDateInputValue()}T00:00:00Z`)
+            date.setUTCDate(date.getUTCDate() + 3)
+            return date.toISOString().slice(0, 10)
+          })()
+        if (appointmentDate < minimumDate) {
+          errors.appointmentDate = 'Appointments must be booked at least 3 days in advance.'
+        } else if (appointmentCalendarStatus === 'ready' && !selectedDay?.available) {
+          errors.appointmentDate = selectedDay?.holidayName
+            ? `Appointments are unavailable on ${selectedDay.holidayName}.`
+            : selectedDay?.disabledReason === 'weekend'
+              ? 'Appointments are unavailable on weekends.'
+              : selectedDay?.disabledReason === 'fully-booked'
+                ? 'All appointment times are fully booked on this date.'
+                : 'Choose an available appointment date.'
+        } else if (appointmentCalendarStatus === 'offline') {
+          errors.appointmentDate = getLocalAppointmentDateError(appointmentDate)
+        }
       }
       if (!/^\d{2}:\d{2}$/.test(form.appointmentTime)) {
         errors.appointmentTime = 'Choose an appointment time.'
-      } else if (appointmentSlotsStatus !== 'ready'
-        || !appointmentSlots.some((slot) => slot.value === form.appointmentTime && slot.available)) {
+      } else if (appointmentSlotsStatus !== 'offline' && (appointmentSlotsStatus !== 'ready'
+        || !appointmentSlots.some((slot) => slot.value === form.appointmentTime && slot.available))) {
         errors.appointmentTime = appointmentSlotsStatus === 'error'
           ? 'Unable to verify appointment availability. Please try again.'
           : 'Choose an available appointment time.'
@@ -1222,10 +1681,26 @@ export default function ApplicantRegistration() {
       }
     }
 
+    if (currentStep === 5) {
+      if (!documents.couplePhotoBanns) {
+        errors.couplePhotoBanns = 'Upload the couple photo PDF before submitting.'
+      }
+      if (processingDocuments.couplePhotoBanns) {
+        errors.couplePhotoBanns = 'Wait for the file to finish processing.'
+      }
+    }
+
     return errors
   }
 
   async function submitApplication() {
+    const errors = validateStep(5)
+    if (Object.keys(errors).length > 0) {
+      setValidationErrors(errors)
+      return
+    }
+    setValidationErrors((current) => ({ ...current, couplePhotoBanns: '' }))
+
     setIsSubmitting(true)
     setSubmitError('')
 
@@ -1247,6 +1722,10 @@ export default function ApplicantRegistration() {
 
     const submittedForm = {
       ...form,
+      groomPreviouslyMarried: form.groomCivilStatus === 'Widowed' ? 'Yes' : form.groomPreviouslyMarried,
+      groomDissolutionMethod: form.groomCivilStatus === 'Widowed' ? 'Death of spouse' : form.groomDissolutionMethod,
+      bridePreviouslyMarried: form.brideCivilStatus === 'Widowed' ? 'Yes' : form.bridePreviouslyMarried,
+      brideDissolutionMethod: form.brideCivilStatus === 'Widowed' ? 'Death of spouse' : form.brideDissolutionMethod,
       paymentMethod: FIXED_PAYMENT_METHOD,
       paymentAmount: FIXED_PAYMENT_AMOUNT,
       preferredAppointmentDate: form.appointmentDate,
@@ -1266,6 +1745,7 @@ export default function ApplicantRegistration() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          clientSubmissionId: crypto.randomUUID(),
           ...submittedForm,
           applicationData: submittedForm,
           applicantEmail: user.email,
@@ -1283,6 +1763,12 @@ export default function ApplicantRegistration() {
           ? 'The application documents are too large to submit. Reduce the file sizes and try again.'
           : 'Unable to submit application.')
         throw new Error(message)
+      }
+      if (response.headers.get('X-WedRings-Offline-Queued') === 'true') {
+        setIsQueuedSubmission(true)
+        setSubmitError('Saved on this device. Your application and documents are waiting to sync to the database when internet is restored.')
+        setIsSubmitting(false)
+        return
       }
       if (draftUserEmail) {
         deleteRegistrationDraft(draftUserEmail).catch((error) => {
@@ -1302,6 +1788,10 @@ export default function ApplicantRegistration() {
     const selectedFile = event.target.files?.[0]
     if (!selectedFile) return
     event.target.value = ''
+    if (selectedFile.type !== 'application/pdf' || !selectedFile.name.toLowerCase().endsWith('.pdf')) {
+      setValidationErrors((current) => ({ ...current, [key]: 'PDF file only.' }))
+      return
+    }
     if (selectedFile.size > MAX_DOCUMENT_FILE_BYTES) {
       setValidationErrors((current) => ({ ...current, [key]: 'Each file must be 20 MB or smaller.' }))
       return
@@ -1310,8 +1800,7 @@ export default function ApplicantRegistration() {
     setProcessingDocuments((current) => ({ ...current, [key]: true }))
     setValidationErrors((current) => ({ ...current, [key]: '' }))
     try {
-      const processedFile = await compressDocumentImage(selectedFile)
-      const dataUrl = await readFileAsDataUrl(processedFile)
+      const dataUrl = await readFileAsDataUrl(selectedFile)
       const currentTotalBytes = Object.entries(documents)
         .filter(([documentKey]) => documentKey !== key)
         .reduce((total, [, document]) => {
@@ -1319,15 +1808,15 @@ export default function ApplicantRegistration() {
           return total + (existingDataUrl ? getDataUrlSize(existingDataUrl) : 0)
         }, 0)
 
-      if (currentTotalBytes + processedFile.size > MAX_TOTAL_DOCUMENT_BYTES) {
+      if (currentTotalBytes + selectedFile.size > MAX_TOTAL_DOCUMENT_BYTES) {
         throw new Error('All application documents together must be 50 MB or smaller.')
       }
 
       setDocuments((current) => ({
         ...current,
         [key]: {
-          name: processedFile.name,
-          type: processedFile.type,
+          name: selectedFile.name,
+          type: selectedFile.type,
           dataUrl,
         },
       }))
@@ -1360,6 +1849,8 @@ export default function ApplicantRegistration() {
     const residenceCountryField = `${person}ResidenceCountry`
     const religionField = `${person}Religion`
     const civilStatusField = `${person}CivilStatus`
+    const civilStatusOptions = getCivilStatusOptions(form[citizenshipField])
+    const isWidowed = form[civilStatusField] === 'Widowed'
     const mobileField = `${person}Mobile`
     const emailField = `${person}Email`
     const renderLabeledRelativeField = (fieldSuffix, label) => {
@@ -1376,7 +1867,90 @@ export default function ApplicantRegistration() {
         <div key={fieldSuffix}>
           {dropdownOptionKey
             ? renderDropdownField(field, label, dropdownOptionKey)
+            : label === 'Zip Code'
+              ? (
+                <div className="field-group">
+                  <label htmlFor={field}>Zip Code</label>
+                  <input
+                    id={field}
+                    value={form[field] ?? ''}
+                    onChange={(event) => handlePostalCodeChange(field, event.target.value)}
+                    placeholder="4-digit Philippine ZIP code"
+                    inputMode="numeric"
+                    pattern="[0-9]{4}"
+                    maxLength={4}
+                    autoComplete="postal-code"
+                    aria-describedby={`${field}-lookup`}
+                  />
+                  {postalCodeLookups[field]?.message && (
+                    <span
+                      id={`${field}-lookup`}
+                      className={`postal-code-lookup-message ${postalCodeLookups[field].status}`}
+                      role="status"
+                    >
+                      {postalCodeLookups[field].message}
+                    </span>
+                  )}
+                  {postalCodeLookups[field]?.status === 'ambiguous' && (
+                    <select
+                      aria-label="Choose municipality matching ZIP code"
+                      defaultValue=""
+                      onChange={(event) => {
+                        const candidate = postalCodeLookups[field].candidates[Number(event.target.value)]
+                        if (!candidate) return
+                        applyPostalCodeCandidate(field, candidate)
+                        setPostalCodeLookups((currentLookups) => ({
+                          ...currentLookups,
+                          [field]: {
+                            status: 'filled',
+                            message: `Municipality filled: ${candidate.city}.`,
+                            candidates: postalCodeLookups[field].candidates,
+                          },
+                        }))
+                      }}
+                    >
+                      <option value="">Select municipality</option>
+                      {postalCodeLookups[field].candidates.map((candidate, index) => (
+                        <option key={`${candidate.city}-${candidate.province}`} value={index}>
+                          {candidate.city}{candidate.province ? `, ${candidate.province}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )
             : <div className="field-group"><label htmlFor={field}>{label}</label><input id={field} value={form[field] ?? ''} onChange={(event) => updateField(field, event.target.value)} placeholder={label} /><FieldError message={validationErrors[field]} /></div>}
+        </div>
+      )
+    }
+    const renderParentStatusField = (relative) => {
+      const statusField = `${person}${relative}Status`
+      return (
+        <div className="field-group">
+          <label>Is the {relative.toLowerCase()} still alive? *</label>
+          <div
+            className="yes-no-toggle"
+            role="radiogroup"
+            aria-label={`Is the ${relative.toLowerCase()} still alive?`}
+            aria-invalid={Boolean(validationErrors[statusField])}
+          >
+            {[
+              { value: 'Alive', label: 'Yes' },
+              { value: 'Deceased', label: 'No' },
+            ].map(({ value, label }) => (
+              <label key={value} className={`yes-no-option ${form[statusField] === value ? 'selected' : ''}`}>
+                <input
+                  type="radio"
+                  name={statusField}
+                  value={value}
+                  checked={form[statusField] === value}
+                  onChange={() => updateField(statusField, value)}
+                />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+          <FieldError message={validationErrors[statusField]} />
         </div>
       )
     }
@@ -1444,7 +2018,27 @@ export default function ApplicantRegistration() {
                   <option value="III">III</option>
                 </select>
               </div>
-
+            </div>
+            <div className="returning-applicant-search">
+              <button
+                type="button"
+                onClick={searchReturningApplicant}
+                disabled={!form[firstField]?.trim()
+                  || !form[lastField]?.trim()
+                  || (returningApplicantLookup.status === 'loading' && returningApplicantLookup.person === person)}
+              >
+                {returningApplicantLookup.status === 'loading' && returningApplicantLookup.person === person
+                  ? 'Searching...'
+                  : 'Search my previous record'}
+              </button>
+              {returningApplicantLookup.person === person && returningApplicantLookup.message && (
+                <p
+                  className={`returning-applicant-search-message ${returningApplicantLookup.status}`}
+                  role={returningApplicantLookup.status === 'error' ? 'alert' : 'status'}
+                >
+                  {returningApplicantLookup.message}
+                </p>
+              )}
             </div>
             </>}
 
@@ -1460,10 +2054,11 @@ export default function ApplicantRegistration() {
                   type="date"
                   value={getDateOfBirthInputValue(person)}
                   onChange={(event) => updateDateOfBirth(person, event.target.value)}
-                  max={getLocalDateInputValue()}
+                  max={getLatestLegalAgeBirthDateInputValue()}
                   aria-invalid={Boolean(validationErrors[`${person}Dob`])}
                   required
                 />
+                <small className="field-hint">Applicants must be at least 18 years old.</small>
                 <FieldError message={validationErrors[`${person}Dob`]} />
               </div>
             </div>
@@ -1475,7 +2070,6 @@ export default function ApplicantRegistration() {
                 <FieldError message={validationErrors[genderField]} />
               </div>
             </div>
-            <FieldError message={validationErrors[`${person}Dob`]} />
 
             <div className="form-grid three-col">
               {renderDropdownField(birthCountryField, 'Country', 'country')}
@@ -1492,24 +2086,37 @@ export default function ApplicantRegistration() {
                 <label>Civil Status</label>
                 <select value={form[civilStatusField]} onChange={(e) => updateField(civilStatusField, e.target.value)}>
                   <option value="">Select</option>
-                  <option value="Single">Single</option>
-                  <option value="Divorced">Divorced</option>
-                  <option value="Widowed">Widowed</option>
-                  <option value="Separated">Separated</option>
+                  {civilStatusOptions.map((option) => <option key={option} value={option}>{option}</option>)}
                 </select>
                 <FieldError message={validationErrors[civilStatusField]} />
               </div>
             </div>
 
+            {['naturalized filipino', 'dual citizen'].includes(String(form[citizenshipField] || '').trim().toLowerCase()) && (
+              <p className="section-subtitle" role="note">
+                Upload proof of Philippine citizenship in the Documents step.
+              </p>
+            )}
+
             <div className="field-group single-line-field">
               <label>Religion / Religious Sect</label>
-              <input value={form[religionField]} onChange={(e) => updateField(religionField, e.target.value)} placeholder="Religion / Religious Sect" />
+              <input list="wedrings-religion-options" value={form[religionField]} onChange={(e) => updateField(religionField, e.target.value)} placeholder="Religion / Religious Sect" />
+              <datalist id="wedrings-religion-options">
+                {religionOptions.map((option) => <option key={option} value={option} />)}
+              </datalist>
             </div>
+
+            {/(muslim|islam)/i.test(form[religionField] || '') && (
+              <p className="section-subtitle" role="note">
+                Muslim applicants should contact the Municipal Civil Registrar before submitting; additional requirements under Muslim Personal Laws (Sharia) may apply depending on the case.
+              </p>
+            )}
 
             <div className="form-grid three-col">
               {renderDropdownField(residenceCountryField, 'Country', 'country')}
               {renderDropdownField(residenceProvinceField, 'Province', 'province')}
               {renderDropdownField(residenceCityField, 'City/Municipality', 'city')}
+              {renderLabeledRelativeField('ResidenceZipCode', 'Zip Code')}
 
               <div className="field-group">
                 <label>House Number</label>
@@ -1553,44 +2160,50 @@ export default function ApplicantRegistration() {
 
           {personStep === 4 && <>
           <div className="formal-box">
-            <div className="formal-box-title">Previously Married?</div>
-            <div className="field-group">
-              <label>Were you previously married? *</label>
-              <div className="yes-no-toggle" role="radiogroup" aria-label="Were you previously married?" aria-invalid={Boolean(validationErrors[`${person}PreviouslyMarried`])}>
-                {['Yes', 'No'].map((answer) => (
-                  <label key={answer} className={`yes-no-option ${form[`${person}PreviouslyMarried`] === answer ? 'selected' : ''}`}>
-                    <input
-                      type="radio"
-                      name={`${person}PreviouslyMarried`}
-                      value={answer}
-                      checked={form[`${person}PreviouslyMarried`] === answer}
-                      onChange={() => updateField(`${person}PreviouslyMarried`, answer)}
-                    />
-                    <span>{answer}</span>
-                  </label>
-                ))}
-              </div>
-              <FieldError message={validationErrors[`${person}PreviouslyMarried`]} />
-            </div>
-
-            {form[`${person}PreviouslyMarried`] === 'Yes' && (
-              <>
-                <div className="field-group single-line-field" style={{ marginTop: '16px' }}>
-                  <label>How was the marriage dissolved?</label>
-                  <select
-                    value={form[`${person}DissolutionMethod`] ?? ''}
-                    onChange={(event) => updateField(`${person}DissolutionMethod`, event.target.value)}
-                  >
-                    <option value="">Select</option>
-                    <option value="Death of spouse">Death of spouse</option>
-                    <option value="Divorce">Divorce</option>
-                    <option value="Annulment">Annulment</option>
-                    <option value="Legal separation">Legal separation</option>
-                    <option value="Other">Other</option>
-                  </select>
+            <div className="formal-box-title">{isWidowed ? 'Deceased Spouse Details' : 'Previously Married?'}</div>
+            {isWidowed ? (
+              <p className="section-subtitle">Widowed status automatically records a previous marriage and death of spouse.</p>
+            ) : (
+              <div className="field-group">
+                <label>Were you previously married? *</label>
+                <div className="yes-no-toggle" role="radiogroup" aria-label="Were you previously married?" aria-invalid={Boolean(validationErrors[`${person}PreviouslyMarried`])}>
+                  {['Yes', 'No'].map((answer) => (
+                    <label key={answer} className={`yes-no-option ${form[`${person}PreviouslyMarried`] === answer ? 'selected' : ''}`}>
+                      <input
+                        type="radio"
+                        name={`${person}PreviouslyMarried`}
+                        value={answer}
+                        checked={form[`${person}PreviouslyMarried`] === answer}
+                        onChange={() => updateField(`${person}PreviouslyMarried`, answer)}
+                      />
+                      <span>{answer}</span>
+                    </label>
+                  ))}
                 </div>
+                <FieldError message={validationErrors[`${person}PreviouslyMarried`]} />
+              </div>
+            )}
 
-                {form[`${person}DissolutionMethod`] === 'Other' && (
+            {(isWidowed || form[`${person}PreviouslyMarried`] === 'Yes') && (
+              <>
+                {!isWidowed && (
+                  <div className="field-group single-line-field" style={{ marginTop: '16px' }}>
+                    <label>How was the marriage dissolved?</label>
+                    <select
+                      value={form[`${person}DissolutionMethod`] ?? ''}
+                      onChange={(event) => updateField(`${person}DissolutionMethod`, event.target.value)}
+                    >
+                      <option value="">Select</option>
+                      <option value="Death of spouse">Death of spouse</option>
+                      <option value="Divorce">Divorce</option>
+                      <option value="Annulment">Annulment</option>
+                      <option value="Legal separation">Legal separation</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
+                )}
+
+                {!isWidowed && form[`${person}DissolutionMethod`] === 'Other' && (
                   <div className="field-group single-line-field" style={{ marginTop: '12px' }}>
                     <label htmlFor={`${person}-dissolution-method-other`}>Please specify</label>
                     <input
@@ -1607,13 +2220,13 @@ export default function ApplicantRegistration() {
                 )}
 
                 <div className="form-grid three-col" style={{ marginTop: '12px' }}>
-                  {renderDropdownField(`${person}DissolutionCountry`, 'Country', 'country')}
+                  {renderDropdownField(`${person}DissolutionCountry`, isWidowed ? 'Place of Death' : 'Country', 'country')}
                   {renderDropdownField(`${person}DissolutionProvince`, 'Province', 'province')}
                   {renderDropdownField(`${person}DissolutionCity`, 'City/Municipality', 'city')}
                 </div>
 
                 <div className="field-group" style={{ marginTop: '12px' }}>
-                  <label htmlFor={`${person}-dissolution-date`}>Date the marriage was dissolved</label>
+                  <label htmlFor={`${person}-dissolution-date`}>{isWidowed ? 'Date of Death' : 'Date the marriage was dissolved'}</label>
                   <input
                     id={`${person}-dissolution-date`}
                     type="date"
@@ -1631,6 +2244,8 @@ export default function ApplicantRegistration() {
 
           {personStep === 5 && <>
             <div className="formal-box">
+              {renderParentStatusField('Father')}
+              {form[`${person}FatherStatus`] === 'Alive' && <>
               <div className="field-group single-line-field">
                 <label className="family-section-label">Name of Father</label>
                 <div className="form-grid three-col">
@@ -1650,6 +2265,7 @@ export default function ApplicantRegistration() {
                 </div>
                 <div className="form-grid three-col" style={{ marginTop: '8px' }}>
                   {renderLabeledRelativeField('FatherResidenceCity', 'City/Municipality')}
+                  {renderLabeledRelativeField('FatherResidenceZipCode', 'Zip Code')}
                   {renderLabeledRelativeField('FatherResidenceHouseNo', 'House No.')}
                   {renderLabeledRelativeField('FatherResidenceBarangay', 'Barangay')}
                 </div>
@@ -1657,11 +2273,14 @@ export default function ApplicantRegistration() {
                   {renderLabeledRelativeField('FatherResidenceStreet', 'Street')}
                 </div>
               </div>
+              </>}
             </div>
           </>}
 
           {personStep === 6 && <>
             <div className="formal-box">
+              {renderParentStatusField('Mother')}
+              {form[`${person}MotherStatus`] === 'Alive' && <>
               <div className="formal-box-title">Mother's Maiden Name and Information</div>
               <div className="field-group single-line-field" style={{ marginTop: '18px' }}>
                 <label className="family-section-label">Maiden Name of Mother</label>
@@ -1682,6 +2301,7 @@ export default function ApplicantRegistration() {
                 </div>
                 <div className="form-grid three-col" style={{ marginTop: '8px' }}>
                   {renderLabeledRelativeField('MotherResidenceCity', 'City/Municipality')}
+                  {renderLabeledRelativeField('MotherResidenceZipCode', 'Zip Code')}
                   {renderLabeledRelativeField('MotherResidenceHouseNo', 'House No.')}
                   {renderLabeledRelativeField('MotherResidenceBarangay', 'Barangay')}
                 </div>
@@ -1689,19 +2309,25 @@ export default function ApplicantRegistration() {
                   {renderLabeledRelativeField('MotherResidenceStreet', 'Street')}
                 </div>
               </div>
+              </>}
             </div>
           </>}
 
           {personStep === 7 && <>
             <div className="formal-box">
               <div className="formal-box-title">{advisorStepTitle}</div>
+              {bothParentsDeceased && (
+                <p className="section-subtitle">
+                  Both parents are marked deceased. Enter the nearest of kin or guardian who will give the required consent or advice.
+                </p>
+              )}
 
               <div className="field-group single-line-field">
-                <label>Name</label>
+                <label>{bothParentsDeceased ? 'Nearest of Kin / Guardian Name' : 'Name'}</label>
                 <input
                   value={form[`${person}AdvisorName`] ?? ''}
                   onChange={(e) => updateField(`${person}AdvisorName`, e.target.value)}
-                  placeholder="Full name of parent"
+                  placeholder={bothParentsDeceased ? 'Full name of nearest of kin or guardian' : 'Full name of parent'}
                 />
                 <FieldError message={validationErrors[`${person}AdvisorName`]} />
               </div>
@@ -1726,6 +2352,7 @@ export default function ApplicantRegistration() {
                 </div>
                 <div className="form-grid three-col" style={{ marginTop: '8px' }}>
                   {renderLabeledRelativeField('AdvisorResidenceCity', 'City/Municipality')}
+                  {renderLabeledRelativeField('AdvisorResidenceZipCode', 'Zip Code')}
                   {renderLabeledRelativeField('AdvisorResidenceHouseNo', 'House No.')}
                   {renderLabeledRelativeField('AdvisorResidenceBarangay', 'Barangay')}
                 </div>
@@ -1739,8 +2366,18 @@ export default function ApplicantRegistration() {
             {personStep === 8 && (
               <>
                 <p className="section-subtitle">
-                  Upload this applicant’s documents. Applicants age 18 to 21 must attach a photo of parental consent. Applicants age 22 to 24 must attach parental advice. Applicants age 25 and older do not need parent-related documents.
+                  Upload this applicant’s documents. Applicants age 18 to 20 must attach parental consent. Applicants age 21 to 24 must attach parental advice. If both parents are deceased, upload the nearest of kin / guardian’s consent or advice and affidavit. Applicants age 25 and older do not need parent-related documents.
                 </p>
+                {parentalRequirement && (
+                  <div className="parental-form-download">
+                    <p>
+                      Download and complete the {bothParentsDeceased ? 'nearest of kin / guardian' : 'parental'} {parentalRequirement} form, then upload a signed copy with the required documents.
+                    </p>
+                    <a href="/Consent.doc" download="Consent.doc">
+                      Download Parental {parentalRequirement === 'consent' ? 'Consent' : 'Advice'} Form
+                    </a>
+                  </div>
+                )}
                 {renderDocumentUpload(personDocumentFields, `${person === 'groom' ? 'Groom' : 'Bride'} Documents`)}
               </>
             )}
@@ -1755,11 +2392,11 @@ export default function ApplicantRegistration() {
         <div className="formal-box-title">{title}</div>
       </div>
       <p className="section-subtitle">
-        Each photo or PDF can be up to 20 MB. Photos are compressed automatically. All uploaded files together must be 50 MB or smaller.
+        PDF file only. Each PDF can be up to 20 MB. All uploaded files together must be 50 MB or smaller.
       </p>
 
       <div className="document-grid">
-        {fields.map(({ key, label, accept = 'image/*,.pdf' }) => (
+        {fields.map(({ key, label, accept = 'application/pdf,.pdf' }) => (
           <button
             key={key}
             type="button"
@@ -1778,10 +2415,10 @@ export default function ApplicantRegistration() {
               className="hidden-file-input"
             />
             <span className="upload-icon">⇪</span>
-            <span className="upload-label">{label}</span>
+            <span className="upload-label">{label} (PDF file only)</span>
             <span className="upload-file-name">
               {processingDocuments[key]
-                ? 'Processing photo...'
+                ? 'Processing PDF...'
                 : documents[key]
                   ? typeof documents[key] === 'string' ? documents[key] : documents[key].name
                   : 'Choose File'}
@@ -1797,47 +2434,34 @@ export default function ApplicantRegistration() {
     <div className="appointment-form-layout">
       <div className="appointment-fields">
         <div className="field-group">
-          <label htmlFor="appointment-date">Suggested Appointment Date *</label>
-          <input
-            id="appointment-date"
-            type="date"
-            min={getLocalDateInputValue()}
-            value={form.appointmentDate}
-            onChange={(event) => updateField('appointmentDate', event.target.value)}
-            aria-invalid={Boolean(validationErrors.appointmentDate)}
-            required
+          <label>Suggested Appointment Date and Time *</label>
+          <AppointmentCalendar
+            mode="applicant"
+            month={appointmentCalendarMonth}
+            onMonthChange={setAppointmentCalendarMonth}
+            selectedDate={form.appointmentDate}
+            selectedTime={form.appointmentTime}
+            onDateSelect={(date) => {
+              setAppointmentCalendarMonth(getLocalMonthInputValue(date))
+              updateField('appointmentDate', date)
+              updateField('appointmentTime', '')
+              setValidationErrors((current) => ({ ...current, appointmentDate: '', appointmentTime: '' }))
+            }}
+            onTimeSelect={(time) => {
+              updateField('appointmentTime', time)
+              setValidationErrors((current) => ({ ...current, appointmentTime: '' }))
+            }}
+            days={appointmentCalendarData?.days || []}
+            loading={appointmentCalendarStatus === 'loading'}
+            offline={appointmentCalendarStatus === 'offline' || appointmentSlotsStatus === 'offline'}
           />
+          {appointmentCalendarStatus === 'error' && (
+            <div className="appointment-calendar-error">
+              <p className="field-error" role="alert">Appointment calendar could not be verified. Please retry while online.</p>
+              <button type="button" onClick={() => setAppointmentCalendarRefresh((current) => current + 1)}>Retry availability</button>
+            </div>
+          )}
           <FieldError message={validationErrors.appointmentDate} />
-        </div>
-
-        <div className="field-group">
-          <label htmlFor="appointment-time">Suggested Appointment Time *</label>
-          <select
-            id="appointment-time"
-            value={form.appointmentTime}
-            onChange={(event) => updateField('appointmentTime', event.target.value)}
-            disabled={appointmentSlotsStatus !== 'ready'}
-            aria-invalid={Boolean(validationErrors.appointmentTime)}
-            required
-          >
-            <option value="">
-              {appointmentSlotsStatus === 'loading'
-                ? 'Checking availability...'
-                : appointmentSlotsStatus === 'error'
-                  ? 'Availability unavailable'
-                  : form.appointmentDate
-                    ? 'Select a time'
-                    : 'Choose a date first'}
-            </option>
-            {appointmentTimeOptions.map(({ value, label }) => {
-              const isAvailable = appointmentSlots.some((slot) => slot.value === value && slot.available)
-              return (
-                <option key={value} value={value} disabled={!isAvailable}>
-                  {isAvailable ? label : `${label} — Unavailable`}
-                </option>
-              )
-            })}
-          </select>
           {appointmentSlotsStatus === 'ready' && appointmentSlots.every((slot) => !slot.available) && (
             <p className="field-error" role="status">No appointment times are available on this date.</p>
           )}
@@ -1854,6 +2478,11 @@ export default function ApplicantRegistration() {
 
   const renderPaymentForm = () => (
     <div className="payment-form-layout">
+      <div className="field-group">
+        <label>Where to Pay</label>
+        <div className="payment-method-note">Over-the-counter at the Municipal Treasurer's Office.</div>
+      </div>
+
       <div className="field-group">
         <label>Payment Method</label>
         <div className="payment-method-note">{FIXED_PAYMENT_METHOD}</div>
@@ -1898,6 +2527,7 @@ export default function ApplicantRegistration() {
         form[`${person}ResidenceStreet`],
         form[`${person}ResidenceBarangay`],
         form[`${person}ResidenceCity`],
+        form[`${person}ResidenceZipCode`],
         form[`${person}ResidenceProvince`],
         form[`${person}ResidenceCountry`],
       ].filter(Boolean).join(', ')
@@ -1918,11 +2548,14 @@ export default function ApplicantRegistration() {
         form[`${person}AdvisorResidenceCity`],
       ].filter(Boolean).join(' / ')
       const parentalRequirement = getParentalRequirement(getAgeFromDob(person))
-      const advisorLabel = parentalRequirement === 'consent'
-        ? 'Person who gave parental consent'
-        : parentalRequirement === 'advice'
-          ? 'Person who gave parental advice'
-          : 'Person who gave consent/advice'
+      const bothParentsDeceased = areBothParentsDeceased(form, person)
+      const advisorLabel = bothParentsDeceased
+        ? 'Nearest of kin / guardian who gave consent/advice'
+        : parentalRequirement === 'consent'
+          ? 'Person who gave parental consent'
+          : parentalRequirement === 'advice'
+            ? 'Person who gave parental advice'
+            : 'Person who gave consent/advice'
 
       return (
         <section className="review-section review-person" key={person}>
@@ -1939,10 +2572,12 @@ export default function ApplicantRegistration() {
             {renderReviewField('Residence', residence)}
             {renderReviewField('Mobile', form[`${person}Mobile`])}
             {renderReviewField('Email', form[`${person}Email`])}
-            {renderReviewField('Father', fatherName)}
-            {renderReviewField('Mother', motherName)}
+            {renderReviewField('Father status', form[`${person}FatherStatus`])}
+            {renderReviewField('Father', form[`${person}FatherStatus`] === 'Deceased' ? 'Deceased' : fatherName)}
+            {renderReviewField('Mother status', form[`${person}MotherStatus`])}
+            {renderReviewField('Mother', form[`${person}MotherStatus`] === 'Deceased' ? 'Deceased' : motherName)}
             {renderReviewField(advisorLabel, advisorInfo)}
-            {renderReviewField('Previously married', form[`${person}PreviouslyMarried`])}
+            {renderReviewField('Previously married', form[`${person}CivilStatus`] === 'Widowed' ? 'Yes' : form[`${person}PreviouslyMarried`])}
           </div>
         </section>
       )
@@ -1955,6 +2590,10 @@ export default function ApplicantRegistration() {
           <p>Check the information and uploaded documents before submitting.</p>
         </div>
 
+        <p className="registration-license-validity-note" role="note">
+          <strong>120-day validity:</strong> The Marriage License is valid for 120 days from its date of release. If it expires, the couple must start the application process again from the beginning.
+        </p>
+
         <div className="review-people-grid">
           {renderPersonSummary('groom', 'Groom')}
           {renderPersonSummary('bride', 'Bride')}
@@ -1964,11 +2603,19 @@ export default function ApplicantRegistration() {
           <h4>Appointment and payment</h4>
           <div className="review-details-grid">
             {renderReviewField('Preferred date', form.appointmentDate)}
-            {renderReviewField('Preferred time', form.appointmentTime ? formatAppointmentTime(form.appointmentTime) : '')}
+            {renderReviewField('Preferred time', form.appointmentTime ? formatAppointmentRange(form.appointmentTime) : '')}
             {renderReviewField('Office location', form.appointmentLocation)}
             {renderReviewField('Payment method', FIXED_PAYMENT_METHOD)}
             {renderReviewField('Amount', FIXED_PAYMENT_AMOUNT)}
           </div>
+        </section>
+
+        <section className="review-section">
+          <h4>Marriage Banns photo</h4>
+          <p className="section-subtitle">
+            Upload a PDF containing a clear photo of the couple. It will be used for the 10-day Marriage Banns public notice.
+          </p>
+          {renderDocumentUpload(marriageBannsPhotoFields, 'Required couple photo')}
         </section>
 
         <section className="review-section">
@@ -2079,8 +2726,10 @@ export default function ApplicantRegistration() {
               </button>
             )}
 
-            <button type="button" className="primary-button" onClick={step === 5 ? submitApplication : nextStep} disabled={isSubmitting}>
-              {isSubmitting
+            <button type="button" className="primary-button" onClick={step === 5 ? submitApplication : nextStep} disabled={isSubmitting || isQueuedSubmission}>
+              {isQueuedSubmission
+                ? 'Waiting for internet...'
+                : isSubmitting
                 ? 'Submitting...'
                 : step === 5
                   ? 'Submit Application'
@@ -2095,7 +2744,11 @@ export default function ApplicantRegistration() {
                         : `Next: ${stepLabels[step]} →`}
             </button>
           </div>
-          {submitError && <p className="form-error" role="alert">{submitError}</p>}
+          {submitError && (
+            <p className={isQueuedSubmission ? 'offline-queued-message' : 'form-error'} role={isQueuedSubmission ? 'status' : 'alert'}>
+              {submitError}
+            </p>
+          )}
           </>
           )}
         </section>

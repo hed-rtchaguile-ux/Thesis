@@ -1,9 +1,9 @@
-import { isHiddenMarriageLicenseDocument } from './documentLabels'
+import { getDocumentLabel, isHiddenMarriageLicenseDocument } from './documentLabels.js'
 import {
   getFirstAppointmentAttendanceStatus,
   getFirstCounselingDate,
   getFirstCounselingTime,
-} from './applicationSearch'
+} from './applicationSearch.js'
 
 export function formatNotificationDate(value, time = '') {
   if (!value || value === 'To be assigned by office') return 'None'
@@ -12,10 +12,6 @@ export function formatNotificationDate(value, time = '') {
   if (Number.isNaN(date.getTime())) return value
   const formattedDate = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric' }).format(date)
   return time ? `${formattedDate} at ${time}` : formattedDate
-}
-
-function formatDocumentName(key) {
-  return key.replace(/([A-Z])/g, ' $1').replace(/^./, (letter) => letter.toUpperCase())
 }
 
 export function getApplicantNotifications(applications, unreadOnly = false) {
@@ -44,6 +40,15 @@ export function getApplicantNotifications(applications, unreadOnly = false) {
         'Application received',
         `We received the marriage license application for ${coupleNames}. You can follow updates in your WedRings account.`,
         'View application',
+      )
+    }
+
+    if (application.paymentReceipt) {
+      addNotification(
+        'paymentReceipt',
+        'Payment receipt uploaded',
+        `Your payment receipt for ${coupleNames} has been received. Please wait for verification and check your WedRings account for updates.`,
+        'View receipt status',
       )
     }
 
@@ -120,6 +125,22 @@ export function getApplicantNotifications(applications, unreadOnly = false) {
       )
     }
 
+    if (application.initialReviewAt && application.initialReviewStatus === 'Approved') {
+      addNotification(
+        'initialReview',
+        'Initial application review complete',
+        `The initial review of the marriage license application for ${coupleNames} is complete and has been forwarded to the Super Admin for a final decision.`,
+        'View application',
+      )
+    } else if (application.initialReviewAt && application.initialReviewStatus === 'Needs Changes') {
+      addNotification(
+        'initialReview',
+        'Application corrections needed',
+        `Please update the marriage license application for ${coupleNames}. Staff instructions: ${application.initialReviewNote || 'Contact the office for correction details.'}`,
+        'View application',
+      )
+    }
+
     if (application.licenseReleaseDate) {
       addNotification(
         'licenseRelease',
@@ -130,17 +151,26 @@ export function getApplicantNotifications(applications, unreadOnly = false) {
     }
 
     Object.entries(application.documentReviews || {}).forEach(([documentKey, status]) => {
-      if (status !== 'Needs Redo' || isHiddenMarriageLicenseDocument(documentKey)) return
-      const notificationKey = `redo-${documentKey}`
-      const reviewNote = application.documentReviewNotes?.[documentKey]
-      addNotification(
-        notificationKey,
-        'Document needs replacement',
-        reviewNote
-          ? `${formatDocumentName(documentKey)} needs to be replaced for ${coupleNames}. Reviewer note: ${reviewNote}`
-          : `${formatDocumentName(documentKey)} needs to be replaced for ${coupleNames}.`,
-        'View document status',
-      )
+      if (isHiddenMarriageLicenseDocument(documentKey)) return
+      if (status === 'Needs Redo') {
+        const notificationKey = `redo-${documentKey}`
+        const reviewNote = application.documentReviewNotes?.[documentKey]
+        addNotification(
+          notificationKey,
+          'Document needs replacement',
+          reviewNote
+            ? `${getDocumentLabel(documentKey)} needs to be replaced for ${coupleNames}. Reviewer note: ${reviewNote}`
+            : `${getDocumentLabel(documentKey)} needs to be replaced for ${coupleNames}.`,
+          'View document status',
+        )
+      } else if (status === 'Accepted') {
+        addNotification(
+          `accepted-${documentKey}`,
+          'Document verified',
+          `${getDocumentLabel(documentKey)} for ${coupleNames} has been verified by the office. Please check for remaining application updates.`,
+          'View document status',
+        )
+      }
     })
 
     return notifications
