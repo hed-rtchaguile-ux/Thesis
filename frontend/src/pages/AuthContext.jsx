@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { AuthContext } from './auth'
-import { getApiUrl } from '../apiBaseUrl'
+import { ApiConfigurationError, getApiUrl } from '../apiBaseUrl'
 import { parseApiResponse } from '../apiResponse'
 import { flushMutationQueue, queueMutation } from '../offlineQueue'
 import { PRIVACY_NOTICE_VERSION } from '../privacyNotice'
@@ -128,7 +128,10 @@ export function AuthProvider({ children }) {
         console.error('Unable to sync saved offline changes after sign-in:', error)
       })
       return { success: true, role: result.user.role }
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiConfigurationError) {
+        return { success: false, message: error.message }
+      }
       if (cachedAuth) return signInFromCache()
       return { success: false, message: 'Unable to reach the sign-in service.' }
     }
@@ -199,7 +202,10 @@ export function AuthProvider({ children }) {
       }))
       setUser(result.user)
       return { success: true, role: result.user.role }
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiConfigurationError) {
+        return { success: false, message: error.message }
+      }
       return queueOfflineRegistration()
     }
   }
