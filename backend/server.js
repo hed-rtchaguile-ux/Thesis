@@ -8,17 +8,14 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { pipeline } = require('node:stream/promises');
-const {
-  DeleteObjectsCommand,
-  GetObjectCommand,
-  ListObjectsV2Command,
-  PutObjectCommand,
-  S3Client,
-} = require('@aws-sdk/client-s3');
 const { buildPrintFormDocument } = require('./printForm');
 const { getPdfDataFromDataUrl } = require('./documentFormats');
 const { getAllowedCivilStatuses } = require('./civilStatus');
 const { PRIVACY_NOTICE_VERSION, hasAcceptedPrivacyNotice } = require('./privacyConsent');
+const {
+  getDatabaseBackupStorage,
+  isDatabaseBackupStorageConfigured,
+} = require('./databaseBackupStorage');
 const {
   decryptDatabaseBackup,
   encryptDatabaseBackup,
@@ -76,7 +73,6 @@ const passwordResetRequestWindows = new Map();
 const registrationRequestWindows = new Map();
 let databaseConnectionPromise;
 let applicationIndexesReady = false;
-let databaseBackupS3Client;
 let scheduledDatabaseBackupPromise;
 
 const applicationSchema = new mongoose.Schema({
@@ -579,42 +575,6 @@ app.put('/api/admin/staff-accounts/:id/access', requireRoles(['superadmin']), as
   }
 });
 
-function getDatabaseBackupStorage() {
-  const bucket = String(process.env.BACKUP_S3_BUCKET || '').trim();
-  const region = String(process.env.BACKUP_S3_REGION || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || '').trim();
-  const endpoint = String(process.env.BACKUP_S3_ENDPOINT || '').trim();
-  const accessKeyId = String(process.env.BACKUP_S3_ACCESS_KEY_ID || '').trim();
-  const secretAccessKey = String(process.env.BACKUP_S3_SECRET_ACCESS_KEY || '').trim();
-  const rawPrefix = String(process.env.BACKUP_S3_PREFIX || 'wedrings/database-backups').replace(/^\/+|\/+$/g, '');
-  if (!bucket || !region) {
-    const error = new Error('Configure BACKUP_S3_BUCKET and BACKUP_S3_REGION before using cloud backups.');
-    error.code = 'BACKUP_STORAGE_NOT_CONFIGURED';
-    throw error;
-  }
-  if (!/^[A-Za-z0-9/_=-]+$/.test(rawPrefix) || rawPrefix.includes('..')) {
-    const error = new Error('BACKUP_S3_PREFIX contains unsupported characters.');
-    error.code = 'BACKUP_STORAGE_NOT_CONFIGURED';
-    throw error;
-  }
-  if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
-    const error = new Error('Set both BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY, or use the host IAM role.');
-    error.code = 'BACKUP_STORAGE_NOT_CONFIGURED';
-    throw error;
-  }
-  if (!databaseBackupS3Client) {
-    databaseBackupS3Client = new S3Client({
-      region,
-      ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
-      ...(accessKeyId ? { credentials: { accessKeyId, secretAccessKey } } : {}),
-    });
-  }
-  return {
-    client: databaseBackupS3Client,
-    bucket,
-    prefix: `${rawPrefix}/`,
-  };
-}
-
 function getDatabaseBackupEncryptionKey() {
   const encryptionKey = String(process.env.BACKUP_ENCRYPTION_KEY || '');
   if (!isValidDatabaseBackupEncryptionKey(encryptionKey)) {
@@ -626,41 +586,21 @@ function getDatabaseBackupEncryptionKey() {
 }
 
 async function listDatabaseBackupObjects() {
-  const { client, bucket, prefix } = getDatabaseBackupStorage();
-  const objects = [];
-  let continuationToken;
-  do {
-    const result = await client.send(new ListObjectsV2Command({
-      Bucket: bucket,
-      Prefix: prefix,
-      ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
-    }));
-    objects.push(...(result.Contents || []).filter((object) => object.Key?.endsWith('.wrbackup')));
-    continuationToken = result.IsTruncated ? result.NextContinuationToken : undefined;
-    if (result.IsTruncated && !continuationToken) throw new Error('Cloud backup listing returned an invalid continuation token.');
-  } while (continuationToken);
-  return objects.sort((left, right) => new Date(right.LastModified || 0) - new Date(left.LastModified || 0));
+  return getDatabaseBackupStorage().listObjects();
 }
 
 async function pruneExpiredDatabaseBackups(objects = null) {
-  const { client, bucket } = getDatabaseBackupStorage();
-  const listedObjects = objects || await listDatabaseBackupObjects();
+  const storage = getDatabaseBackupStorage();
+  const listedObjects = objects || await storage.listObjects();
   const cutoff = Date.now() - DATABASE_BACKUP_RETENTION_MS;
   const expiredKeys = listedObjects
-    .filter((object) => object.Key && object.LastModified && new Date(object.LastModified).getTime() < cutoff)
-    .map(({ Key }) => ({ Key }));
-  for (let index = 0; index < expiredKeys.length; index += 1000) {
-    const result = await client.send(new DeleteObjectsCommand({
-      Bucket: bucket,
-      Delete: { Objects: expiredKeys.slice(index, index + 1000), Quiet: true },
-    }));
-    if (result.Errors?.length) throw new Error(`Unable to remove ${result.Errors.length} expired cloud backups.`);
-  }
+    .filter((object) => object.id && object.createdAt && new Date(object.createdAt).getTime() < cutoff);
+  await storage.deleteObjects(expiredKeys);
 }
 
 async function createStoredDatabaseBackup({ request, automatic = false } = {}) {
   if (isDatabaseUnavailableForBackup()) throw new Error('Database backup is temporarily unavailable because the database is disconnected.');
-  const { client, bucket, prefix } = getDatabaseBackupStorage();
+  const storage = getDatabaseBackupStorage();
   const encryptionKey = getDatabaseBackupEncryptionKey();
   const database = mongoose.connection.db;
   const collections = await database.listCollections({}, { nameOnly: true }).toArray();
@@ -690,21 +630,13 @@ async function createStoredDatabaseBackup({ request, automatic = false } = {}) {
   const serializedBackup = mongoose.mongo.BSON.EJSON.stringify(backup, null, 2, { relaxed: false });
   const encryptedBackup = encryptDatabaseBackup(serializedBackup, encryptionKey);
   const timestamp = exportedAt.toISOString().replace(/[:.]/g, '-');
-  const backupId = `wedrings-database-backup-${timestamp}-${crypto.randomBytes(4).toString('hex')}.wrbackup`;
-  const key = `${prefix}${backupId}`;
-  await client.send(new PutObjectCommand({
-    Bucket: bucket,
-    Key: key,
-    Body: encryptedBackup,
-    ContentLength: encryptedBackup.length,
-    ContentType: 'application/octet-stream',
-    ServerSideEncryption: 'AES256',
-  }));
+  const fileName = `wedrings-database-backup-${timestamp}-${crypto.randomBytes(4).toString('hex')}.wrbackup`;
+  const storedBackup = await storage.putObject(fileName, encryptedBackup);
   const listedObjects = await listDatabaseBackupObjects();
   try {
     await pruneExpiredDatabaseBackups(listedObjects);
   } catch (error) {
-    const cleanupError = new Error(`Backup ${backupId} was uploaded, but expired cloud backups could not be removed.`);
+    const cleanupError = new Error(`Backup ${storedBackup.name} was uploaded, but expired cloud backups could not be removed.`);
     cleanupError.code = 'BACKUP_RETENTION_FAILED';
     cleanupError.cause = error;
     throw cleanupError;
@@ -719,8 +651,9 @@ async function createStoredDatabaseBackup({ request, automatic = false } = {}) {
     });
   }
   return {
-    backupId,
-    createdAt: exportedAt.toISOString(),
+    backupId: storedBackup.id,
+    fileName: storedBackup.name,
+    createdAt: storedBackup.createdAt || exportedAt.toISOString(),
     size: encryptedBackup.length,
     collectionCount: Object.keys(backupCollections).length,
   };
@@ -731,14 +664,12 @@ function isDatabaseUnavailableForBackup() {
 }
 
 async function checkScheduledDatabaseBackup() {
-  const isConfigured = process.env.BACKUP_S3_BUCKET
-    && (process.env.BACKUP_S3_REGION || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION)
-    && isValidDatabaseBackupEncryptionKey(process.env.BACKUP_ENCRYPTION_KEY);
-  if (!isConfigured || isDatabaseUnavailableForBackup()) return;
+  if (!isDatabaseBackupStorageConfigured() || !isValidDatabaseBackupEncryptionKey(process.env.BACKUP_ENCRYPTION_KEY)
+    || isDatabaseUnavailableForBackup()) return;
 
   const backups = await listDatabaseBackupObjects();
   const latest = backups[0];
-  const latestCreatedAt = latest?.LastModified ? new Date(latest.LastModified).getTime() : 0;
+  const latestCreatedAt = latest?.createdAt ? new Date(latest.createdAt).getTime() : 0;
   if (!latest || Date.now() - latestCreatedAt >= DATABASE_BACKUP_INTERVAL_MS) {
     await createStoredDatabaseBackup({ automatic: true });
     return;
@@ -763,23 +694,22 @@ app.get('/api/admin/database-backups', requireRoles(['superadmin']), async (req,
     if (isDatabaseUnavailable(res, 'Database backup')) return;
     const backups = await listDatabaseBackupObjects();
     const latest = backups[0];
-    const latestCreatedAt = latest?.LastModified ? new Date(latest.LastModified).getTime() : 0;
+    const latestCreatedAt = latest?.createdAt ? new Date(latest.createdAt).getTime() : 0;
     res.set('Cache-Control', 'no-store');
     res.json({
-      automaticEnabled: Boolean(
-        process.env.BACKUP_S3_BUCKET
-        && (process.env.BACKUP_S3_REGION || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION)
+      automaticEnabled: isDatabaseBackupStorageConfigured()
         && isValidDatabaseBackupEncryptionKey(process.env.BACKUP_ENCRYPTION_KEY),
-      ),
+      storageProvider: getDatabaseBackupStorage().provider,
       schedule: 'weekly',
       retentionDays: 7,
       nextBackupAt: latest
         ? new Date(latestCreatedAt + DATABASE_BACKUP_INTERVAL_MS).toISOString()
         : new Date().toISOString(),
       backups: backups.map((backup) => ({
-        backupId: backup.Key.slice(backup.Key.lastIndexOf('/') + 1),
-        createdAt: backup.LastModified,
-        size: backup.Size,
+        backupId: backup.id,
+        fileName: backup.name,
+        createdAt: backup.createdAt,
+        size: backup.size,
       })),
     });
   } catch (error) {
@@ -812,29 +742,31 @@ app.post('/api/admin/database-backups', requireRoles(['superadmin']), async (req
 
 app.get('/api/admin/database-backups/:backupId/download', requireRoles(['superadmin']), async (req, res) => {
   const { backupId } = req.params;
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,150}\.wrbackup$/.test(backupId) || backupId.includes('..')) {
-    return res.status(400).json({ message: 'The selected backup identifier is invalid.' });
-  }
   try {
-    const { client, bucket, prefix } = getDatabaseBackupStorage();
-    const object = await client.send(new GetObjectCommand({ Bucket: bucket, Key: `${prefix}${backupId}` }));
+    const storage = getDatabaseBackupStorage();
+    if (!storage.isValidBackupId(backupId)) {
+      return res.status(400).json({ message: 'The selected backup identifier is invalid.' });
+    }
+    const object = await storage.getObject(backupId);
     await recordAdminAction(req, {
       action: 'database.backup.downloaded',
       targetType: 'database',
       targetLabel: mongoose.connection.db.databaseName,
-      details: { backupId },
+      details: { backupId, fileName: object.name },
     });
+    const safeFileName = String(object.name || 'database-backup.wrbackup').replace(/["\\\r\n]/g, '_');
     res.set({
       'Cache-Control': 'no-store',
       'Content-Type': 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="${backupId}"`,
+      'Content-Disposition': `attachment; filename="${safeFileName}"`,
     });
-    await pipeline(object.Body, res);
+    await pipeline(object.body, res);
   } catch (error) {
     if (error.code === 'BACKUP_STORAGE_NOT_CONFIGURED') {
       return res.status(503).json({ message: error.message });
     }
-    if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404) {
+    if (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404
+      || error.code === 404 || error.response?.status === 404) {
       return res.status(404).json({ message: 'The requested cloud backup was not found.' });
     }
     console.error('Unable to download cloud database backup:', error.message);

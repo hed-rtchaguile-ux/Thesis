@@ -80,7 +80,7 @@ export default function BackupRecovery() {
     }
   }
 
-  async function downloadBackup(backupId) {
+  async function downloadBackup(backupId, fileName) {
     setActiveDownloadId(backupId)
     setError('')
     setMessage('')
@@ -92,7 +92,7 @@ export default function BackupRecovery() {
       const downloadUrl = window.URL.createObjectURL(backupFile)
       const link = document.createElement('a')
       link.href = downloadUrl
-      link.download = backupId
+      link.download = fileName || backupId
       document.body.appendChild(link)
       link.click()
       link.remove()
@@ -112,7 +112,7 @@ export default function BackupRecovery() {
       return
     }
     const confirmed = window.confirm(
-      `Restore "${selectedFile.name}" to the live database? This replaces the collections in the backup; changes made after that backup may be lost.`,
+      `Restore "${selectedFile.name}" to the connected database? This replaces the collections in the backup; changes made after that backup may be lost.`,
     )
     if (!confirmed) return
 
@@ -144,7 +144,11 @@ export default function BackupRecovery() {
         <div>
           <span className="admin-review-kicker">Super Admin controls</span>
           <h2 id="backup-recovery-title">Backup &amp; Recovery</h2>
-          <p>Encrypted database backups are stored separately from MongoDB and can be downloaded to a secure device.</p>
+          <p>
+            {backupData?.storageProvider === 'google-drive'
+              ? 'Encrypted database backups are stored in the configured Google Shared Drive. Google Drive for desktop can sync the folder to an authorized office computer.'
+              : 'Encrypted database backups are stored separately from MongoDB and can be downloaded to a secure device.'}
+          </p>
         </div>
         <button
           type="button"
@@ -160,7 +164,7 @@ export default function BackupRecovery() {
       {message && <p className="backup-feedback" role="status">{message}</p>}
       {backupData && !backupData.automaticEnabled && (
         <p className="backup-feedback error" role="alert">
-          Automatic backups are disabled. Configure the S3 bucket, region, and encryption key in the backend environment.
+          Automatic backups are disabled. Configure the selected cloud storage and encryption key in the backend environment.
         </p>
       )}
 
@@ -189,7 +193,7 @@ export default function BackupRecovery() {
                   <button
                     type="button"
                     className="backup-download-button"
-                    onClick={() => void downloadBackup(backup.backupId)}
+                    onClick={() => void downloadBackup(backup.backupId, backup.fileName)}
                     disabled={working || Boolean(activeDownloadId)}
                   >
                     {activeDownloadId === backup.backupId ? 'Downloading...' : 'Download'}

@@ -29,19 +29,48 @@ Civil Registrar before treating it as final legal text.
 ## Super Admin backup and recovery
 
 The Super Admin Backup & Recovery page stores encrypted database snapshots in
-a private S3-compatible bucket. The running backend checks hourly and creates
-a snapshot at startup when none exists, then weekly; cloud backups older than
-seven days are removed. Super Admins can download a cloud copy to a local
-device or upload a downloaded backup to restore the database.
+the configured private cloud storage: S3-compatible storage by default, or a
+Google Shared Drive when `BACKUP_STORAGE_PROVIDER=google-drive`. The running
+backend checks hourly and creates a snapshot at startup when none exists, then
+weekly; cloud backups older than seven days are removed. Super Admins can
+download a cloud copy to a local device or upload a downloaded backup to
+restore the database.
 Encrypted backups include password hashes so accounts can be recovered after
 data loss; plaintext passwords and password-reset tokens are excluded.
 
-Configure `BACKUP_S3_BUCKET`, `BACKUP_S3_REGION`, and a stable, secret
-`BACKUP_ENCRYPTION_KEY` on the backend host. The key must be a base64-encoded
-32-byte value and must be preserved; losing it makes encrypted backups
-unrecoverable. Use a private bucket with public access blocked, limited
-backend permissions, and server-side encryption. The current backup upload
-restore limit is 100 MB.
+Configure a stable, secret `BACKUP_ENCRYPTION_KEY` on the backend host. The
+key must be a base64-encoded 32-byte value and must be preserved; losing it
+makes encrypted backups unrecoverable. For S3, configure
+`BACKUP_S3_BUCKET` and `BACKUP_S3_REGION`, and grant the backend limited
+permissions to the private bucket. To use Google Drive, set
+`BACKUP_STORAGE_PROVIDER=google-drive`. Enable the Google Drive API in a Google
+Cloud project, create a service account and JSON key, then grant its
+`client_email` permission to create, read, and delete files in a dedicated
+Shared Drive backup folder. Configure `GOOGLE_DRIVE_SHARED_DRIVE_ID`,
+`GOOGLE_DRIVE_FOLDER_ID`, and the complete service-account JSON in the secret
+backend variable `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON`. Backups are encrypted by
+the backend before upload. The current backup upload restore limit is 100 MB.
+
+To keep a local office copy in sync with Google Drive, install Google Drive for
+desktop on an authorized office computer, sign in with the managed Workspace
+account, and make the restricted backup folder available offline. The website
+cannot silently download files to a user's computer by itself.
+
+Google Drive setup:
+
+1. In Google Cloud Console, create/select a project and enable the Google Drive
+   API.
+2. Create a service account and a JSON key. Add the service account's
+   `client_email` to a dedicated Shared Drive backup folder with permission to
+   upload, read, and move expired files to trash.
+3. Set `BACKUP_STORAGE_PROVIDER=google-drive`,
+   `GOOGLE_DRIVE_SHARED_DRIVE_ID`, `GOOGLE_DRIVE_FOLDER_ID`,
+   `GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON`, and `BACKUP_ENCRYPTION_KEY` in the
+   backend host's environment settings. The service-account JSON and encryption
+   key are secrets; do not commit them or expose them to the frontend.
+4. On an authorized office computer, use Drive for desktop with the managed
+   account and mark the backup folder available offline to sync encrypted
+   backup files to that device.
 
 ## Offline applicant workflow
 
@@ -164,13 +193,15 @@ serves `/api/*`; the frontend handles the remaining routes. Vercel Services is
 currently a Beta feature.
 
 For isolated preview testing, deploy a separate backend against a staging
-MongoDB database and staging backup bucket. Set `VITE_API_BASE_URL` only in the
-Vercel Preview environment to the staging backend origin, and set that
+MongoDB database and staging backup storage. Set `VITE_API_BASE_URL` only in
+the Vercel Preview environment to the staging backend origin, and set that
 backend's `FRONTEND_URL` to the stable Vercel preview origin. Leave the
 Production frontend's `VITE_API_BASE_URL` unset so its existing `/api` rewrite
-remains in effect. Configure the staging backend's `MONGODB_URI`,
-`BACKUP_S3_BUCKET`, `BACKUP_S3_REGION`, and a separate `BACKUP_ENCRYPTION_KEY`;
-never reuse the production database or backup bucket for preview tests.
+remains in effect. Configure the staging backend's `MONGODB_URI` and a
+separate `BACKUP_ENCRYPTION_KEY`. To use Google Drive for staging, set
+`BACKUP_STORAGE_PROVIDER=google-drive` and configure the Google Drive
+variables above for a dedicated staging folder. Never reuse the production
+database, Drive folder, service account, or encryption key for preview tests.
 
 Configure these environment variables in the Vercel project for Production:
 
