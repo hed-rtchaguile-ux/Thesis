@@ -142,7 +142,12 @@ export default function SuperAdminDashboard({ isAdmin = false }) {
     setDetailsError('')
     try {
       const response = await apiFetch(`/api/applications/${applicationId}`)
-      if (!response.ok) throw new Error('Unable to load application details.')
+      if (!response.ok) {
+        const result = await response.json().catch(() => null)
+        const serverError = typeof result?.error === 'string' ? result.error.trim() : ''
+        const serverMessage = typeof result?.message === 'string' ? result.message.trim() : ''
+        throw new Error(serverError || serverMessage || `Unable to load application details (${response.status}).`)
+      }
       const application = await response.json()
       if (detailsRequestRef.current === requestId) setSelectedApplicationDetails(application)
     } catch (error) {

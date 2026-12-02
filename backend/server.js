@@ -2463,6 +2463,9 @@ app.get('/api/applications/returning-applicant', requireRoles(['applicant']), as
 });
 
 app.get('/api/applications/:id', requireRoles(['applicant', 'admin', 'superadmin']), async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ message: 'The application identifier is invalid.' });
+  }
   try {
     const filter = req.user.role === 'applicant'
       ? { _id: req.params.id, applicantEmail: req.user.email }
@@ -2476,7 +2479,8 @@ app.get('/api/applications/:id', requireRoles(['applicant', 'admin', 'superadmin
     res.set('Cache-Control', 'no-store');
     res.json(await hydrateApplicationDocumentReferences(application));
   } catch (error) {
-    res.status(400).json({ message: 'Unable to load application.', error: error.message });
+    console.error('Unable to load application details:', error.message);
+    res.status(500).json({ message: 'Unable to load application details.', error: error.message });
   }
 });
 
