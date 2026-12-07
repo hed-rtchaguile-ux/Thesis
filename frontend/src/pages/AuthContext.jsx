@@ -64,13 +64,16 @@ export function AuthProvider({ children }) {
     }
 
     const handleOnline = syncOfflineChanges
+    const handleQueueChange = syncOfflineChanges
     if (navigator.onLine) syncOfflineChanges()
     window.addEventListener('online', handleOnline)
+    window.addEventListener('wedrings:offline-queue-changed', handleQueueChange)
     window.addEventListener('wedrings:session-restored', restoreSession)
     const syncInterval = window.setInterval(syncOfflineChanges, 30000)
     return () => {
       window.removeEventListener('wedrings:session-expired', expireSession)
       window.removeEventListener('online', handleOnline)
+      window.removeEventListener('wedrings:offline-queue-changed', handleQueueChange)
       window.removeEventListener('wedrings:session-restored', restoreSession)
       window.clearInterval(syncInterval)
     }
