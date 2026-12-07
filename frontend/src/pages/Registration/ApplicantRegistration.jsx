@@ -15,7 +15,10 @@ import { appointmentTimeOptions, formatAppointmentRange } from '../../appointmen
 import { getCivilStatusOptions, isFilipinoCitizen, isValidCivilStatus } from '../../civilStatus'
 import { getAgeFromDateParts, getParentalRequirement } from '../../parentalRequirements'
 import AppointmentCalendar from '../../appointments/AppointmentCalendar'
-import { getLocalAppointmentDateError } from '../../appointments/appointmentRules'
+import {
+  getLocalAppointmentDateError,
+  getOfflineAppointmentSelectionErrors,
+} from '../../appointments/appointmentRules'
 import './ApplicantRegistration.css'
 
 const stepLabels = ['Groom Info', 'Bride Info', 'Appointment', 'Payment', 'Review']
@@ -1659,6 +1662,14 @@ export default function ApplicantRegistration() {
     const errors = {}
 
     if (currentStep === 3) {
+      const availabilityIsOffline = !navigator.onLine
+        || appointmentCalendarStatus === 'offline'
+        || appointmentSlotsStatus === 'offline'
+      if (availabilityIsOffline) {
+        Object.assign(errors, getOfflineAppointmentSelectionErrors(form.appointmentDate, form.appointmentTime))
+        return errors
+      }
+
       const appointmentDate = form.appointmentDate
       const parsedAppointmentDate = new Date(`${appointmentDate}T00:00:00Z`)
       if (!/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate)
@@ -2731,9 +2742,7 @@ export default function ApplicantRegistration() {
                       ? personStep < personStepLabels.length
                         ? `Next: ${nextPersonStepLabel} →`
                         : `Next: ${stepLabels[step]} →`
-                      : step === 3
-                        ? 'Next: Appointment →'
-                        : `Next: ${stepLabels[step]} →`}
+                      : `Next: ${stepLabels[step]} →`}
             </button>
           </div>
           {submitError && (

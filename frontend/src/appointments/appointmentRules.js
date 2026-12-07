@@ -31,3 +31,11 @@ export function getLocalAppointmentDateError(dateValue, todayKey = getLocalToday
 export function isLocalAppointmentDateAvailable(dateValue, todayKey) {
   return !getLocalAppointmentDateError(dateValue, todayKey)
 }
+
+export function getOfflineAppointmentSelectionErrors(dateValue, timeValue, todayKey) {
+  const errors = {}
+  const dateError = getLocalAppointmentDateError(dateValue, todayKey)
+  if (dateError) errors.appointmentDate = dateError
+  if (!/^\d{2}:\d{2}$/.test(timeValue)) errors.appointmentTime = 'Choose an appointment time.'
+  return errors
+}
