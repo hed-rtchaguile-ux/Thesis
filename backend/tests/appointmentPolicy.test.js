@@ -12,10 +12,11 @@ const {
   getAppointmentSlotKey,
 } = require('../appointmentPolicy');
 
-test('appointment schedule defines eight hourly slots from 8 AM to 4 PM', () => {
-  assert.equal(APPOINTMENT_TIME_OPTIONS.length, 8);
+test('appointment schedule excludes the lunch hour and offers seven hourly slots', () => {
+  assert.equal(APPOINTMENT_TIME_OPTIONS.length, 7);
   assert.equal(APPOINTMENT_TIME_OPTIONS[0].value, '08:00');
   assert.equal(APPOINTMENT_TIME_OPTIONS.at(-1).value, '15:00');
+  assert.equal(APPOINTMENT_TIME_OPTIONS.some(({ value }) => value === '12:00'), false);
   assert.equal(APPOINTMENT_CAPACITY_PER_SLOT, 5);
 });
 

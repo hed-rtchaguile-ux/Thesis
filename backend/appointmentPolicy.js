@@ -1,7 +1,6 @@
 const APPOINTMENT_CAPACITY_PER_SLOT = 5;
 const MINIMUM_APPOINTMENT_NOTICE_DAYS = 3;
-const APPOINTMENT_TIME_OPTIONS = Array.from({ length: 8 }, (_, index) => {
-  const hour = index + 8;
+const APPOINTMENT_TIME_OPTIONS = [8, 9, 10, 11, 13, 14, 15].map((hour) => {
   const value = `${String(hour).padStart(2, '0')}:00`;
   const displayHour = hour % 12 || 12;
   const period = hour >= 12 ? 'PM' : 'AM';

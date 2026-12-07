@@ -1,5 +1,4 @@
-export const appointmentTimeOptions = Array.from({ length: 8 }, (_, index) => {
-  const hour = index + 8
+export const appointmentTimeOptions = [8, 9, 10, 11, 13, 14, 15].map((hour) => {
   const value = `${String(hour).padStart(2, '0')}:00`
   const displayHour = hour % 12 || 12
   const period = hour >= 12 ? 'PM' : 'AM'
