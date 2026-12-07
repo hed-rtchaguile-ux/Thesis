@@ -93,14 +93,21 @@ async function runMutationQueue() {
       })
 
       if (!response.ok) {
+        const result = response.status === 409
+          ? await response.clone().json().catch(() => null)
+          : null
+        if (mutation.resource === '/api/applications'
+          && result?.message === 'An application submission is already in progress for this account. Wait a moment and try again.') {
+          break
+        }
         if (response.status >= 400 && response.status < 500) {
-          const result = await response.clone().json().catch(() => null)
+          const errorResult = result || await response.clone().json().catch(() => null)
           await deleteMutation(mutation.id)
           window.dispatchEvent(new CustomEvent('wedrings:queue-item-failed', {
             detail: {
               resource: mutation.resource,
               status: response.status,
-              message: result?.message || `Unable to sync saved changes (HTTP ${response.status}).`,
+              message: errorResult?.message || `Unable to sync saved changes (HTTP ${response.status}).`,
             },
           }))
           if (response.status === 401) window.dispatchEvent(new Event('wedrings:session-expired'))

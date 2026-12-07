@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { apiFetch, useAuth } from '../auth'
+import { getQueuedMutations } from '../../offlineQueue'
 import { getAgeFromDateParts, getParentalRequirement } from '../../parentalRequirements'
 import DocumentPreview from './DocumentPreview'
 import { printExcelForm } from './printExcelForm'
 import { formatNotificationDate, getApplicantNotifications } from './applicantNotifications'
+import { getQueuedApplicationSummaries } from './offlineApplicationSummary'
 import {
   getAppointmentDate,
   getAppointmentTime,
@@ -18,6 +20,25 @@ import './ApplicantDashboard.css'
 const FIXED_PAYMENT_METHOD = 'Over the counter (Cash)'
 const FIXED_PAYMENT_AMOUNT = '₱ 250.00'
 
+function getApplicationSummary(fetchedApplications, queuedApplications) {
+  const pendingApplications = queuedApplications.filter((pending) => (
+    !pending.clientSubmissionId
+      || !fetchedApplications.some((item) => item.clientSubmissionId === pending.clientSubmissionId)
+  ))
+  const latestApplication = fetchedApplications[0]
+  const latestPendingApplication = pendingApplications[0]
+  const latestRecord = latestApplication || latestPendingApplication
+
+  return {
+    status: latestApplication?.status || latestPendingApplication?.status || 'No applications',
+    items: fetchedApplications.length + pendingApplications.length,
+    appointment: formatNotificationDate(
+      getAppointmentDate(latestRecord || {}),
+      getAppointmentTime(latestRecord || {}),
+    ),
+  }
+}
+
 export default function ApplicantDashboard() {
   const { user, logout } = useAuth()
   const location = useLocation()
@@ -27,6 +48,7 @@ export default function ApplicantDashboard() {
   const initials = displayName.split(' ').map((namePart) => namePart[0]).join('').slice(0, 2).toUpperCase()
   const [application, setApplication] = useState({ status: 'No applications', items: 0, appointment: 'None' })
   const [applications, setApplications] = useState([])
+  const [queuedApplications, setQueuedApplications] = useState([])
   const [applicationsStatus, setApplicationsStatus] = useState('loading')
   const [menuOpen, setMenuOpen] = useState(false)
   const [selectedApplication, setSelectedApplication] = useState(null)
@@ -37,6 +59,8 @@ export default function ApplicantDashboard() {
   const [receiptEmailStatus, setReceiptEmailStatus] = useState({})
   const [receiptPreviewOpen, setReceiptPreviewOpen] = useState({})
   const handledNotificationRef = useRef('')
+  const serverApplicationsRef = useRef([])
+  const queuedApplicationsRef = useRef([])
 
   useEffect(() => {
     function updateReceiptSyncStatus(event, status) {
@@ -78,41 +102,68 @@ export default function ApplicantDashboard() {
   }
 
   useEffect(() => {
+    let active = true
+
     async function loadApplications() {
+      const queuedMutations = await getQueuedMutations()
+      const pendingApplications = getQueuedApplicationSummaries(queuedMutations, user.email)
+      queuedApplicationsRef.current = pendingApplications
+      if (!active) return
+
+      setQueuedApplications(pendingApplications)
+      setApplication(getApplicationSummary(serverApplicationsRef.current, pendingApplications))
+
+      if (!navigator.onLine) {
+        setApplicationsStatus('ready')
+        return
+      }
+
       const response = await apiFetch('/api/applications')
       if (!response.ok) throw new Error('Unable to load your application history.')
 
       const fetchedApplications = await response.json()
-      const latestApplication = fetchedApplications[0]
+      serverApplicationsRef.current = fetchedApplications
+      if (!active) return
+
       setApplications(fetchedApplications)
       setSelectedApplication((current) => current
         ? fetchedApplications.find((item) => item._id === current._id) || current
         : current)
       setApplicationsStatus('ready')
-      setApplication({
-        status: latestApplication?.status || 'No applications',
-        items: fetchedApplications.length,
-        appointment: formatNotificationDate(
-          getAppointmentDate(latestApplication || {}),
-          getAppointmentTime(latestApplication || {}),
-        ),
-      })
+      setApplication(getApplicationSummary(fetchedApplications, pendingApplications))
     }
 
-    const refreshApplications = () => loadApplications().catch(() => {
+    const refreshApplications = () => loadApplications().catch((error) => {
+      console.error('Unable to refresh applicant application history:', error)
+      if (!active) return
       setApplicationsStatus('error')
-      setApplication({ status: 'Unable to load', items: 0, appointment: 'None' })
+      setApplication(getApplicationSummary(serverApplicationsRef.current, queuedApplicationsRef.current))
     })
 
     refreshApplications()
     const refreshTimer = window.setInterval(refreshApplications, 30000)
     window.addEventListener('focus', refreshApplications)
+    window.addEventListener('online', refreshApplications)
+    window.addEventListener('offline', refreshApplications)
+    window.addEventListener('wedrings:offline-queue-changed', refreshApplications)
+    window.addEventListener('wedrings:queue-item-synced', refreshApplications)
+    window.addEventListener('wedrings:queue-item-failed', refreshApplications)
     return () => {
+      active = false
       window.clearInterval(refreshTimer)
       window.removeEventListener('focus', refreshApplications)
+      window.removeEventListener('online', refreshApplications)
+      window.removeEventListener('offline', refreshApplications)
+      window.removeEventListener('wedrings:offline-queue-changed', refreshApplications)
+      window.removeEventListener('wedrings:queue-item-synced', refreshApplications)
+      window.removeEventListener('wedrings:queue-item-failed', refreshApplications)
     }
   }, [user.email])
 
+  const pendingApplications = queuedApplications.filter((pending) => (
+    !pending.clientSubmissionId
+      || !applications.some((item) => item.clientSubmissionId === pending.clientSubmissionId)
+  ))
   const applicantNotifications = getApplicantNotifications(applications, true)
 
   const handleLogout = () => {
@@ -532,11 +583,32 @@ export default function ApplicantDashboard() {
                 Unable to refresh your application history. Your previously loaded records are still shown.
               </p>
             )}
-            {applicationsStatus === 'ready' && applications.length === 0 && (
+            {applicationsStatus === 'ready' && applications.length === 0 && pendingApplications.length === 0 && (
               <p>No application history was found for this account.</p>
             )}
-            {applications.length > 0 && (
+            {(applications.length > 0 || pendingApplications.length > 0) && (
               <div className="application-list">
+                {pendingApplications.map((item) => (
+                  <div key={item._id} className="application-item application-item-pending" role="status">
+                    <div>
+                      <span className="application-label">Couple</span>
+                      <strong>{[item.groomFullName, item.brideFullName].filter(Boolean).join(' & ') || 'Couple'}</strong>
+                    </div>
+                    <div>
+                      <span className="application-label">Status</span>
+                      <strong>{item.status}</strong>
+                    </div>
+                    <div>
+                      <span className="application-label">Suggested appointment</span>
+                      <strong>{formatNotificationDate(getAppointmentDate(item), getAppointmentTime(item))}</strong>
+                    </div>
+                    <p>
+                      {navigator.onLine
+                        ? 'Saved on this device. Sync will retry automatically.'
+                        : 'Saved on this device and will sync automatically when internet is restored.'}
+                    </p>
+                  </div>
+                ))}
                 {applications.map((item, index) => {
                   const coupleNames = [item.groomFullName, item.brideFullName].filter(Boolean).join(' & ') || 'Couple'
                   const hasReceiptUploadConfirmation = receiptSyncStatus[item._id] === 'synced'

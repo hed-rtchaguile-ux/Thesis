@@ -1001,6 +1001,18 @@
   background: rgba(255, 255, 255, 0.78);
 }
 
+.application-item-pending {
+  border-color: #e8cf8a;
+  background: #fff9e8;
+}
+
+.application-item-pending > p {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #6b572d;
+  font-size: 13px;
+}
+
 .application-item > div {
   display: flex;
   flex-direction: column;
