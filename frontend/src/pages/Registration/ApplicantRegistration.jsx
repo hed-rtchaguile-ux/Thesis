@@ -1689,7 +1689,8 @@ export default function ApplicantRegistration() {
       }
       if (!/^\d{2}:\d{2}$/.test(form.appointmentTime)) {
         errors.appointmentTime = 'Choose an appointment time.'
-      } else if (appointmentSlotsStatus !== 'offline' && (appointmentSlotsStatus !== 'ready'
+      } else if (appointmentCalendarStatus !== 'offline' && appointmentSlotsStatus !== 'offline'
+        && (appointmentSlotsStatus !== 'ready'
         || !appointmentSlots.some((slot) => slot.value === form.appointmentTime && slot.available))) {
         errors.appointmentTime = appointmentSlotsStatus === 'error'
           ? 'Unable to verify appointment availability. Please try again.'
