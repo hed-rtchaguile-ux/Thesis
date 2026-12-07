@@ -1801,8 +1801,17 @@ export default function ApplicantRegistration() {
       }
       if (response.headers.get('X-WedRings-Offline-Queued') === 'true') {
         setIsQueuedSubmission(true)
-        setSubmitError('Saved on this device. Your application and documents are waiting to sync to the database when internet is restored.')
-        setIsSubmitting(false)
+        if (draftUserEmail) {
+          try {
+            await deleteRegistrationDraft(draftUserEmail)
+          } catch (error) {
+            console.error('Unable to clear the queued application draft:', error)
+            setSubmitError('Your application is queued, but the saved form could not be reset. Do not submit it again while it appears as pending.')
+            setIsSubmitting(false)
+            return
+          }
+        }
+        navigate('/applicant/dashboard', { replace: true })
         return
       }
       if (draftUserEmail) {
