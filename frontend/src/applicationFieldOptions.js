@@ -22,14 +22,21 @@ export const citizenshipOptions = [
 ]
 
 export const religionOptions = [
-  'Catholic',
   'Christian',
   'Iglesia ni Cristo',
   'Islam',
   'Muslim',
   'Protestant',
+  'Aglipayan (IFI)',
   'Buddhist',
   'Hindu',
+  "Jehovah's Witnesses",
+  'Judaism',
+  'Latter-day Saints',
+  'Seventh-day Adventist',
+  'Sikhism',
+  'Taoism',
+  'Indigenous / Traditional Filipino beliefs',
   'Other',
 ]
 

@@ -27,6 +27,7 @@ const dissolutionMethodByCivilStatus = {
 }
 const MAX_DOCUMENT_FILE_BYTES = 20 * 1024 * 1024
 const MAX_TOTAL_DOCUMENT_BYTES = 50 * 1024 * 1024
+const APPOINTMENT_AVAILABILITY_TIMEOUT_MS = 8000
 const FIXED_PAYMENT_METHOD = 'Over the counter (Cash)'
 const FIXED_PAYMENT_AMOUNT = '₱ 250.00'
 const REGISTRATION_DRAFT_TTL = 24 * 60 * 60 * 1000
@@ -738,7 +739,11 @@ export default function ApplicantRegistration() {
     }
 
     setAppointmentCalendarStatus('loading')
-    apiFetch(`/api/appointment-calendar?month=${encodeURIComponent(appointmentCalendarMonth)}`)
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), APPOINTMENT_AVAILABILITY_TIMEOUT_MS)
+    apiFetch(`/api/appointment-calendar?month=${encodeURIComponent(appointmentCalendarMonth)}`, {
+      signal: controller.signal,
+    })
       .then(async (response) => {
         const result = await response.json()
         if (!response.ok) throw new Error(result.message || 'Unable to load appointment calendar.')
@@ -753,16 +758,19 @@ export default function ApplicantRegistration() {
       })
       .catch((error) => {
         if (!active) return
-        if (!navigator.onLine || error instanceof TypeError) {
+        if (!navigator.onLine || error instanceof TypeError || error.name === 'AbortError') {
           setAppointmentCalendarStatus('offline')
           return
         }
         setAppointmentCalendarStatus('error')
         setValidationErrors((current) => ({ ...current, appointmentDate: error.message }))
       })
+      .finally(() => window.clearTimeout(timeout))
 
     return () => {
       active = false
+      window.clearTimeout(timeout)
+      controller.abort()
     }
   }, [appointmentCalendarMonth, appointmentCalendarRefresh, draftLoaded])
 
@@ -783,7 +791,11 @@ export default function ApplicantRegistration() {
 
     setAppointmentSlots([])
     setAppointmentSlotsStatus('loading')
-    apiFetch(`/api/appointment-slots?date=${encodeURIComponent(appointmentDate)}`)
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => controller.abort(), APPOINTMENT_AVAILABILITY_TIMEOUT_MS)
+    apiFetch(`/api/appointment-slots?date=${encodeURIComponent(appointmentDate)}`, {
+      signal: controller.signal,
+    })
       .then(async (response) => {
         const result = await response.json()
         if (!response.ok) throw new Error(result.message || 'Unable to load appointment availability.')
@@ -819,7 +831,7 @@ export default function ApplicantRegistration() {
       })
       .catch((error) => {
         if (!active) return
-        if (!navigator.onLine || error instanceof TypeError) {
+        if (!navigator.onLine || error instanceof TypeError || error.name === 'AbortError') {
           setAppointmentSlotsStatus('offline')
           setAppointmentSlots(appointmentTimeOptions.map((slot) => ({ ...slot, available: true })))
           setValidationErrors((current) => ({ ...current, appointmentTime: '' }))
@@ -828,9 +840,12 @@ export default function ApplicantRegistration() {
         setAppointmentSlotsStatus('error')
         setValidationErrors((current) => ({ ...current, appointmentTime: error.message }))
       })
+      .finally(() => window.clearTimeout(timeout))
 
     return () => {
       active = false
+      window.clearTimeout(timeout)
+      controller.abort()
     }
   }, [appointmentSlotsRefresh, draftLoaded, form.appointmentDate])
 
